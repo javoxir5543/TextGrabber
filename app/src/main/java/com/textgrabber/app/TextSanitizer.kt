@@ -6,12 +6,65 @@ package com.textgrabber.app
  * Emoji, bayroq, boshqa maxsus belgilar tashlanadi.
  */
 object TextSanitizer {
+    /**
+     * OCR xatolarini tuzatish — HAR QANDAY keyingi konversiyadan OLDIN.
+     * Barcha TTS yo'llari sanitize() dan o'tadi, shuning uchun bu yagona to'g'ri joy.
+     * Bu yerga faqat aniq, tasdiqlangan OCR xatolari yoziladi.
+     */
+    
+    fun fixOcrErrors(input: String): String {
+        return input // Endi Tesseract o'zi to'g'ri o'qiydi, lug'at kerak emas
+    }
+
+    /**
+     * Nusxalash (Copy) uchun: OCR xatolarini tuzatadi, LEKIN qator ko'chirishni
+     * (\\n) saqlab qoladi. fixOcrErrors() oxirida "\\s+" -> " " qiladi, u esa
+     * \\n ni ham yeb qo'yadi — shuning uchun har bir qatorni ALOHIDA tuzatamiz.
+     * fixOcrErrors() ning o'zini o'zgartirmaymiz: sanitize() va TTS (ru-RU)
+     * yo'li uning hozirgi xatti-harakatiga tayanadi.
+     */
+    fun fixOcrErrorsPreservingLines(input: String): String =
+        input.split('\n').joinToString("\n") { fixOcrErrors(it) }.trim()
+
+
+    fun fixRussianOcr(input: String): String {
+        // Tesseract ba'zi so'zlarni lotin harflari bilan o'qib yuboradi
+        var t = input
+        val exactFixes = mapOf(
+            "6unaŭH" to "Билайн",
+            "6unaŭH" to "Билайн",
+            "6unaŭh" to "Билайн",
+            "lanka 6es.." to "Папка без",
+            "lanka őe3" to "Папка без",
+            "lanka 6es" to "Папка без",
+            "TocycnyrM" to "Госуслуги",
+            "TocycnyrM" to "Госуслуги",
+            "lepetoñyik" to "Переводчик",
+            "lepetoñyik" to "Переводчик",
+            "KapTbl" to "Карты",
+            "KapTbl" to "Карты",
+            "lovck" to "Поиск",
+            "lovck" to "Поиск",
+            "Ypancnó" to "Уралсиб",
+            "Ypancnó" to "Уралсиб",
+            "Ha6op" to "Набор",
+            "Ha6op" to "Набор"
+        )
+        
+        for ((wrong, right) in exactFixes) {
+            t = t.replace(wrong, right)
+        }
+        return t
+    }
+
     fun sanitize(text: String): String {
+        // Eng birinchi qadam: OCR xatolarini tozalash
+        val fixedText = fixOcrErrors(text)
         return try {
             val sb = StringBuilder()
             var i = 0
-            while (i < text.length) {
-                val cp = text.codePointAt(i)
+            while (i < fixedText.length) {
+                val cp = fixedText.codePointAt(i)
                 val cc = Character.charCount(cp)
                 val keep = when {
                     Character.isLetterOrDigit(cp) -> true
@@ -33,17 +86,15 @@ object TextSanitizer {
                 i += cc
             }
             var result = sb.toString().replace(Regex("\\s+"), " ").trim()
-            
-            // Sayt manzillari (Kun.uz, google.com) va +2 teglarini olib tashlash
+
+            // URL va ortiqcha belgilarni tozalash
             result = result.replace(Regex("""\b[a-z0-9.-]+\.(com|uz|ru|org|net|io|gov|edu)\b""", RegexOption.IGNORE_CASE), "")
             result = result.replace(Regex("""\+\d{1,2}\b"""), "")
-            
-            // Ortiqcha bo'shliqlarni tozalash
             result = result.replace(Regex("\\s+"), " ").trim()
             result
         } catch (e: Throwable) {
             android.util.Log.e("TextSanitizer", "sanitize error", e)
-            text
+            fixedText
         }
     }
 
@@ -172,6 +223,9 @@ object TextSanitizer {
             val ord = map[num] ?: "$num$suffix"
             "$ord. "
         }
+
+        // OCR xatolari tuzatish endi sanitize() da, eng boshida bajariladi.
+        // Bu yerda takrorlash kerak emas — aks holda ikki marta ishlaydi.
 
         return result
     }

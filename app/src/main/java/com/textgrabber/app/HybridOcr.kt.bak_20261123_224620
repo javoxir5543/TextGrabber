@@ -1,0 +1,163 @@
+package com.textgrabber.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.RectF
+import android.util.Log
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.TimeUnit
+
+/**
+ * Script-strict engine routing.
+ *
+ * KEY FACT: the garbage strings "6unaŭH", "TocycnyrM", "Ypancnó" contain
+ * ŭ / ő / ñ - these characters DO NOT EXIST in the rus/eng unicharsets.
+ * They are ML Kit Latin-model output. The old blank-fallback let ML Kit
+ * latinize Cyrillic whenever Tesseract returned empty on a hard screen.
+ *
+ * Rules now:
+ *   - "en"          -> ML Kit latin (unchanged).
+ *   - "ru"          -> Tesseract ONLY. Empty is better than fake latin.
+ *   - "auto" / "uz" -> Tesseract first; ML Kit only when Tesseract is WEAK,
+ *                      and its output passes a script guard + lookalike
+ *                      marker check. Known garbage is repaired word-by-word
+ *                      via TextSanitizer.fixRussianOcr (boxes preserved,
+ *                      TextSanitizer itself is NOT modified).
+ */
+object HybridOcr {
+    private const val TAG = "OCR-DIAG"
+
+    private val latinRecognizer: TextRecognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    /** Legacy API compatibility. */
+    fun createRecognizer(): TextRecognizer = latinRecognizer
+
+    data class Result(val text: String, val words: List<TextSelectView.W>)
+
+    fun recognize(ctx: Context, bmp: Bitmap, lang: String): Result {
+        val l = lang.trim().lowercase()
+        if (l == "en") return recognizeMlKit(bmp)
+
+        val code = TesseractOcr.langFor(l)
+        val tess = TesseractOcr.recognize(ctx, bmp, code)
+        val cyr = cyrillicCount(tess.text)
+
+        if (l == "ru") {
+            if (tess.words.isEmpty()) Log.w(TAG, "rus: empty result, ML Kit is NOT used (cyrillic path)")
+            return tess
+        }
+
+        // auto / uz: try ML Kit only on a genuinely weak Tesseract result.
+        val weak = tess.words.size < 3 || (cyr == 0 && tess.words.size < 8)
+        if (!weak) {
+            Log.d(TAG, "Tesseract[$code] sufficient: words=${tess.words.size} cyr=$cyr")
+            return tess
+        }
+
+        val ml = fixLookalikes(recognizeMlKit(bmp))
+
+        // Script guard: Tesseract saw Cyrillic, ML Kit cannot -> keep Tesseract.
+        if (cyr >= 3 && cyrillicCount(ml.text) == 0) {
+            Log.w(TAG, "ML Kit latinized Cyrillic -> keeping Tesseract")
+            return tess
+        }
+        // Marker guard: ŭ / ő are signatures of ML Kit Cyrillic->Latin errors;
+        // they do not occur in real uz/ru/en UI text (Uzbek uses U+02BB, not ŭ).
+        if (ml.text.any { it == 'ŭ' || it == 'ő' }) {
+            Log.w(TAG, "ML Kit lookalike garbage detected -> rejected")
+            return tess
+        }
+        return if (score(ml) > score(tess)) ml else tess
+    }
+
+    private fun score(r: Result): Int =
+        r.words.sumOf { minOf(it.text.count { c -> c.isLetterOrDigit() }, 12) }
+
+    private fun cyrillicCount(s: String): Int = s.count { it in '\u0400'..'\u04FF' }
+
+    /**
+     * Word-level repair of known ML Kit lookalikes. Single-word keys first;
+     * two-word keys ("lanka 6es" -> "Папка без") only when neither word alone
+     * matches - merged words get the union box so selection stays aligned.
+     */
+    private fun fixLookalikes(r: Result): Result {
+        if (r.words.isEmpty()) return r
+        val out = mutableListOf<TextSelectView.W>()
+        var i = 0
+        while (i < r.words.size) {
+            val w = r.words[i]
+            val single = TextSanitizer.fixRussianOcr(w.text)
+            if (single != w.text) {
+                out.add(TextSelectView.W(single, w.box, w.line))
+                i++
+                continue
+            }
+            if (i + 1 < r.words.size) {
+                val n = r.words[i + 1]
+                if (n.line == w.line && TextSanitizer.fixRussianOcr(n.text) == n.text) {
+                    val pair = w.text + " " + n.text
+                    val fixedPair = TextSanitizer.fixRussianOcr(pair)
+                    if (fixedPair != pair) {
+                        val union = RectF(w.box)
+                        union.union(n.box)
+                        out.add(TextSelectView.W(fixedPair, union, w.line))
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            out.add(w)
+            i++
+        }
+        val sb = StringBuilder()
+        var lastLine = -1
+        for (w in out) {
+            if (lastLine != -1 && w.line != lastLine) sb.append('\n')
+            else if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(w.text)
+            lastLine = w.line
+        }
+        return Result(sb.toString().trim(), out)
+    }
+
+    /** ML Kit latin model - latin script only. */
+    private fun recognizeMlKit(bmp: Bitmap): Result {
+        return try {
+            val image = InputImage.fromBitmap(bmp, 0)
+            val mlKitText = Tasks.await(latinRecognizer.process(image), 15, TimeUnit.SECONDS)
+            val wordsList = mutableListOf<TextSelectView.W>()
+            var lineIndex = -1
+            for (block in mlKitText.textBlocks) {
+                for (line in block.lines) {
+                    lineIndex++
+                    for (element in line.elements) {
+                        val box = element.boundingBox ?: continue
+                        val t = element.text.trim()
+                        if (t.isEmpty() || !t.any { it.isLetterOrDigit() }) continue
+                        if (box.height() < 4 || box.width() < 2) continue
+                        wordsList.add(TextSelectView.W(t, RectF(box), lineIndex))
+                    }
+                }
+            }
+            val sb = StringBuilder()
+            var lastLine = -1
+            for (w in wordsList) {
+                if (lastLine != -1 && w.line != lastLine) sb.append('\n')
+                else if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(w.text)
+                lastLine = w.line
+            }
+            Log.d(TAG, "ML Kit[latin] words=${wordsList.size}")
+            Result(sb.toString().trim(), wordsList)
+        } catch (e: Throwable) {
+            Log.e(TAG, "ML Kit failed", e)
+            Result("", emptyList())
+        }
+    }
+}

@@ -1,0 +1,410 @@
+package com.textgrabber.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.util.Log
+import com.googlecode.tesseract.android.TessBaseAPI
+import java.io.File
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Screenshot OCR - Tesseract LSTM.
+ *
+ * Pipeline:
+ *   1. Grayscale + adaptive upscale (target ~2200px width, 9M pixel memory cap).
+ *   2. Tile-Otsu adaptive binarization: per 64x64 tile Otsu threshold + polarity
+ *      detection (white-on-dark vs dark-on-light) + bilinear interpolation.
+ *      Handles colorful wallpapers, mixed cards and dark-mode UI in ONE pass.
+ *      The old global "mean < 128 -> invert whole screen" heuristic is REMOVED:
+ *      it destroyed every mixed-polarity screenshot.
+ *   3. Tesseract PSM_SPARSE_TEXT, OEM_LSTM_ONLY (legacy engine produces
+ *      lookalike substitutions; LSTM does not).
+ *   4. If the binary pass is weak -> second pass on raw grayscale (Tesseract's
+ *      internal adaptive thresholder), best score wins.
+ *   5. Word boxes come from RIL_WORD (solid when recognition succeeds).
+ *      Lines are grouped GEOMETRICALLY - isAtBeginningOf(RIL_TEXTLINE) is
+ *      unreliable under SPARSE_TEXT.
+ */
+object TesseractOcr {
+    private const val TAG = "OCR-DIAG"
+
+    private const val TARGET_WIDTH = 2200f
+    private const val MAX_SCALE = 3.0f
+    private const val MAX_WORK_PIXELS = 9_000_000
+    private const val TILE = 64
+    private const val MIN_TILE_CONTRAST = 45
+    private const val INK_MARGIN = 6
+    private const val MIN_CONF = 30f
+    private const val MIN_WORD_HEIGHT = 4f
+    private const val MIN_WORD_WIDTH = 2f
+
+    private val BLACK = 0xFF000000.toInt()
+    private val WHITE = 0xFFFFFFFF.toInt()
+
+    private var tess: TessBaseAPI? = null
+    private var currentLang: String? = null
+
+    /**
+     * IDEMPOTENT: langFor(langFor(x)) == langFor(x).
+     * NOTE: "en" now maps to "eng" - the asset is eng.traineddata, and
+     * init(path, "en") would silently fail (latent bug in the old version).
+     */
+    fun langFor(lang: String): String = when (lang.trim().lowercase()) {
+        "ru", "rus", "rus+eng" -> "rus+eng"
+        "en", "eng" -> "eng"
+        "uz", "uzb_cyrl", "uzb_cyrl+eng" -> "uzb_cyrl+eng"
+        else -> "rus+eng"
+    }
+
+    private fun ensureData(ctx: Context): String {
+        val dir = File(ctx.filesDir, "tessdata")
+        dir.mkdirs()
+        for (name in listOf("rus.traineddata", "uzb_cyrl.traineddata", "eng.traineddata")) {
+            val out = File(dir, name)
+            if (!out.exists() || out.length() == 0L) {
+                try {
+                    ctx.assets.open("tessdata/$name").use { input ->
+                        out.outputStream().use { input.copyTo(it) }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "traineddata missing in assets: $name")
+                }
+            }
+        }
+        return ctx.filesDir.absolutePath
+    }
+
+    /**
+     * LSTM-only first (legacy engine = lookalike garbage), graceful fallback
+     * chain so a legacy-only traineddata or a missing model never crashes OCR.
+     */
+    private fun obtainApi(ctx: Context, code: String): TessBaseAPI {
+        tess?.let { existing ->
+            if (currentLang == code) return existing
+            try { existing.recycle() } catch (_: Exception) {}
+            tess = null
+            currentLang = null
+        }
+        val path = ensureData(ctx)
+        val attempts = mutableListOf(
+            code to TessBaseAPI.OEM_LSTM_ONLY,
+            code to TessBaseAPI.OEM_DEFAULT
+        )
+        if (code.contains("+")) {
+            val first = code.substringBefore("+")
+            attempts.add(first to TessBaseAPI.OEM_LSTM_ONLY)
+            attempts.add(first to TessBaseAPI.OEM_DEFAULT)
+        }
+        for ((lang, oem) in attempts) {
+            val t = TessBaseAPI()
+            val ok = try {
+                t.init(path, lang, oem)
+            } catch (e: Throwable) {
+                Log.w(TAG, "init threw: lang=$lang oem=$oem err=${e.message}")
+                false
+            }
+            if (ok) {
+                t.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+                try { t.setVariable("user_defined_dpi", "300") } catch (_: Exception) {}
+                tess = t
+                currentLang = code
+                Log.i(TAG, "Tesseract init OK: lang=$lang oem=$oem (requested=$code)")
+                return t
+            }
+            try { t.recycle() } catch (_: Exception) {}
+        }
+        throw IllegalStateException("Tesseract init failed: $code")
+    }
+
+    private fun computeScale(w: Int, h: Int): Float {
+        var s = (TARGET_WIDTH / w.coerceAtLeast(1)).coerceIn(1.0f, MAX_SCALE)
+        val pixels = w.toLong() * h
+        if (pixels * s * s > MAX_WORK_PIXELS) {
+            s = sqrt(MAX_WORK_PIXELS.toFloat() / pixels)
+        }
+        return s.coerceAtLeast(1.0f)
+    }
+
+    /** Grayscale + upscale in one Canvas pass. NO global invert decision. */
+    private fun upscaleGrayscale(src: Bitmap, scale: Float): Bitmap {
+        val w = (src.width * scale).toInt().coerceAtLeast(1)
+        val h = (src.height * scale).toInt().coerceAtLeast(1)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        paint.colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+        Canvas(out).drawBitmap(src, null, Rect(0, 0, w, h), paint)
+        return out
+    }
+
+    /** One bulk getPixels call - the old per-pixel JNI loop is gone. */
+    private fun toLuminance(bmp: Bitmap): ByteArray {
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val lum = ByteArray(w * h)
+        for (i in px.indices) lum[i] = (px[i] and 0xFF).toByte()
+        return lum
+    }
+
+    /**
+     * Tile-Otsu adaptive binarization with polarity detection.
+     * - Each 64px tile: histogram -> Otsu threshold; 2/98 percentile contrast
+     *   gate marks flat tiles (wallpaper, gradients) as pure background.
+     * - Polarity: the text is the MINORITY class. If most pixels are dark,
+     *   the tile holds light text -> ink is lum ABOVE threshold.
+     * - Per pixel: bilinear interpolation of thresholds from non-flat
+     *   neighbor tiles; polarity from the nearest non-flat tile. If the
+     *   nearest tile is flat -> background (kills seams around cards).
+     * - INK_MARGIN suppresses anti-aliasing noise.
+     * Bonus: black text shadows on home screens are dropped automatically.
+     */
+    private fun adaptiveBinarize(gray: Bitmap): Bitmap? {
+        return try {
+            val w = gray.width
+            val h = gray.height
+            val lum = toLuminance(gray)
+            val gw = (w + TILE - 1) / TILE
+            val gh = (h + TILE - 1) / TILE
+            val tileCount = gw * gh
+            val thr = IntArray(tileCount)
+            val inverted = BooleanArray(tileCount)
+            val flat = BooleanArray(tileCount)
+            val hist = IntArray(256)
+
+            for (ty in 0 until gh) {
+                for (tx in 0 until gw) {
+                    val ti = ty * gw + tx
+                    java.util.Arrays.fill(hist, 0)
+                    val x0 = tx * TILE
+                    val y0 = ty * TILE
+                    val x1 = min(w, x0 + TILE)
+                    val y1 = min(h, y0 + TILE)
+                    var total = 0
+                    var sum = 0L
+                    for (y in y0 until y1) {
+                        val row = y * w
+                        for (x in x0 until x1) {
+                            val v = lum[row + x].toInt() and 0xFF
+                            hist[v]++
+                            sum += v
+                            total++
+                        }
+                    }
+                    if (total == 0) { flat[ti] = true; continue }
+                    var acc = 0
+                    var p2 = 0
+                    var p98 = 255
+                    val lo = total * 2 / 100
+                    val hi = total * 98 / 100
+                    for (v in 0..255) {
+                        acc += hist[v]
+                        if (acc <= lo) p2 = v
+                        if (acc <= hi) p98 = v
+                    }
+                    if (p98 - p2 < MIN_TILE_CONTRAST) { flat[ti] = true; continue }
+                    var wB = 0
+                    var sumB = 0L
+                    var bestVar = -1.0
+                    var bestT = 127
+                    for (t in 0..255) {
+                        wB += hist[t]
+                        if (wB == 0) continue
+                        val wF = total - wB
+                        if (wF == 0) break
+                        sumB += t.toLong() * hist[t]
+                        val mB = sumB.toDouble() / wB
+                        val mF = (sum - sumB).toDouble() / wF
+                        val between = wB.toDouble() * wF * (mB - mF) * (mB - mF)
+                        if (between > bestVar) { bestVar = between; bestT = t }
+                    }
+                    thr[ti] = bestT
+                    var dark = 0
+                    for (v in 0..bestT) dark += hist[v]
+                    inverted[ti] = dark * 2 > total
+                }
+            }
+
+            val tx0s = IntArray(w)
+            val tx1s = IntArray(w)
+            val wxs = FloatArray(w)
+            val half = TILE / 2f
+            for (x in 0 until w) {
+                val fx = ((x - half) / TILE).coerceIn(0f, (gw - 1).toFloat())
+                val t0 = fx.toInt().coerceIn(0, gw - 1)
+                tx0s[x] = t0
+                tx1s[x] = min(t0 + 1, gw - 1)
+                wxs[x] = fx - t0
+            }
+
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val rowBuf = IntArray(w)
+            for (y in 0 until h) {
+                val fy = ((y - half) / TILE).coerceIn(0f, (gh - 1).toFloat())
+                val ty0 = fy.toInt().coerceIn(0, gh - 1)
+                val ty1 = min(ty0 + 1, gh - 1)
+                val wy = fy - ty0
+                val rowOff = y * w
+                val base0 = ty0 * gw
+                val base1 = ty1 * gw
+                for (x in 0 until w) {
+                    val tx0 = tx0s[x]
+                    val tx1 = tx1s[x]
+                    val wx = wxs[x]
+                    val i00 = base0 + tx0
+                    val i10 = base0 + tx1
+                    val i01 = base1 + tx0
+                    val i11 = base1 + tx1
+                    val r00 = (1f - wx) * (1f - wy)
+                    val r10 = wx * (1f - wy)
+                    val r01 = (1f - wx) * wy
+                    val r11 = wx * wy
+                    var ni = i00
+                    var nw = r00
+                    if (r10 > nw) { ni = i10; nw = r10 }
+                    if (r01 > nw) { ni = i01; nw = r01 }
+                    if (r11 > nw) { ni = i11 }
+                    if (flat[ni]) { rowBuf[x] = WHITE; continue }
+                    val inv = inverted[ni]
+                    val w00 = if (flat[i00]) 0f else r00
+                    val w10 = if (flat[i10]) 0f else r10
+                    val w01 = if (flat[i01]) 0f else r01
+                    val w11 = if (flat[i11]) 0f else r11
+                    val wSum = w00 + w10 + w01 + w11
+                    val t = (thr[i00] * w00 + thr[i10] * w10 + thr[i01] * w01 + thr[i11] * w11) / wSum
+                    val v = lum[rowOff + x].toInt() and 0xFF
+                    val ink = if (inv) v > t + INK_MARGIN else v < t - INK_MARGIN
+                    rowBuf[x] = if (ink) BLACK else WHITE
+                }
+                out.setPixels(rowBuf, 0, w, 0, y, w, 1)
+            }
+            out
+        } catch (t: Throwable) {
+            Log.w(TAG, "adaptiveBinarize failed, grayscale fallback", t)
+            null
+        }
+    }
+
+    private class RawWord(val text: String, val box: RectF, val conf: Float, var line: Int = 0)
+
+    private class Pass(val words: List<RawWord>, val text: String, val score: Float) {
+        fun toResult(): HybridOcr.Result =
+            HybridOcr.Result(text, words.map { TextSelectView.W(it.text, RectF(it.box), it.line) })
+    }
+
+    private fun runPass(api: TessBaseAPI, bmp: Bitmap, scale: Float, label: String): Pass {
+        api.setImage(bmp)
+        api.getUTF8Text()
+        val srcW = bmp.width / scale
+        val srcH = bmp.height / scale
+        val maxArea = 0.30f * srcW * srcH
+        val words = mutableListOf<RawWord>()
+        val iter = api.resultIterator
+        if (iter != null) {
+            iter.begin()
+            do {
+                val text = iter.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)?.trim()
+                val r = iter.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
+                val conf = iter.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD)
+                if (!text.isNullOrEmpty() && r != null && conf >= MIN_CONF &&
+                    text.any { it.isLetterOrDigit() }) {
+                    // Boxes descaled by the ACTUAL scale, not a hardcoded 2.0f.
+                    val box = RectF(r.left / scale, r.top / scale, r.right / scale, r.bottom / scale)
+                    val big = box.width() * box.height() > maxArea
+                    if (box.height() >= MIN_WORD_HEIGHT && box.width() >= MIN_WORD_WIDTH &&
+                        (!big || conf >= 70f)) {
+                        words.add(RawWord(text, box, conf))
+                    }
+                }
+            } while (iter.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
+            iter.delete()
+        }
+        assignLines(words)
+        val text = buildText(words)
+        val score = words.sumOf { it.conf.toDouble() }.toFloat()
+        Log.i(TAG, "pass[$label]: words=${words.size} score=${"%.0f".format(score)}")
+        return Pass(words, text, score)
+    }
+
+    /**
+     * Geometric line grouping: sort by center-Y, start a new line when the
+     * gap exceeds 0.6 * median word height, then order by (line, left).
+     * Stable newlines for copy/TTS, independent of iterator hierarchy quirks.
+     */
+    private fun assignLines(words: MutableList<RawWord>) {
+        if (words.isEmpty()) return
+        val heights = words.map { it.box.height() }.sorted()
+        val medH = heights[heights.size / 2].coerceAtLeast(1f)
+        val ordered = words.sortedWith(compareBy<RawWord>({ it.box.centerY() }, { it.box.left }))
+        var line = 0
+        var bandCy = ordered[0].box.centerY()
+        ordered[0].line = 0
+        for (i in 1 until ordered.size) {
+            val w = ordered[i]
+            val cy = w.box.centerY()
+            if (cy - bandCy > medH * 0.6f) {
+                line++
+                bandCy = cy
+            }
+            w.line = line
+        }
+        words.sortWith(compareBy<RawWord>({ it.line }, { it.box.left }))
+    }
+
+    private fun buildText(words: List<RawWord>): String {
+        val sb = StringBuilder()
+        var lastLine = -1
+        for (w in words) {
+            if (lastLine != -1 && w.line != lastLine) sb.append('\n')
+            else if (sb.isNotEmpty()) sb.append(' ')
+            sb.append(w.text)
+            lastLine = w.line
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * @param langCode ready Tesseract package; langFor is idempotent so the
+     *                 normalization here is safe (no double-conversion bug).
+     */
+    @Synchronized
+    fun recognize(ctx: Context, bmp: Bitmap, langCode: String = "rus+eng"): HybridOcr.Result {
+        val code = langFor(langCode)
+        val t0 = android.os.SystemClock.uptimeMillis()
+        return try {
+            val api = obtainApi(ctx, code)
+            val scale = computeScale(bmp.width, bmp.height)
+            val gray = upscaleGrayscale(bmp, scale)
+            try {
+                var best: Pass? = null
+                val binary = adaptiveBinarize(gray)
+                if (binary != null) {
+                    try { best = runPass(api, binary, scale, "otsu") }
+                    finally { binary.recycle() }
+                }
+                val weak = best == null || best.words.size < 4 ||
+                    (best.words.isNotEmpty() && best.score / best.words.size < 55f)
+                if (weak) {
+                    val second = runPass(api, gray, scale, "gray")
+                    if (best == null || second.score > best.score) best = second
+                }
+                val result = best?.toResult() ?: HybridOcr.Result("", emptyList())
+                Log.i(TAG, "Tesseract[$code] scale=${"%.2f".format(scale)} words=${result.words.size} " +
+                    "time=${android.os.SystemClock.uptimeMillis() - t0}ms")
+                result
+            } finally {
+                gray.recycle()
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Tesseract failed ($code)", e)
+            HybridOcr.Result("", emptyList())
+        }
+    }
+}

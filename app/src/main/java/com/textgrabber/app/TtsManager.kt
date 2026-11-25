@@ -234,7 +234,7 @@ class TtsManager(private val context: Context) {
         val latCount = text.count { it in 'A'..'Z' || it in 'a'..'z' }
 
         if (cyrCount > 0 && cyrCount >= latCount) return "ru"
-        if (cyrCount > 3 && cyrCount * 2 > latCount) return "ru"
+        if (cyrCount >= 3 && cyrCount * 4 >= latCount) return "ru"
 
         val uzWords = setOf(
             "va", "bu", "uchun", "bilan", "ham", "lekin", "yoki", "salom", "assalomu", "alaykum",

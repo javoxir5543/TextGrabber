@@ -15,7 +15,6 @@ import android.os.*
 import android.util.Log
 import android.view.*
 import androidx.core.app.NotificationCompat
-import com.google.mlkit.vision.text.TextRecognizer
 import java.io.File
 import java.io.FileOutputStream
 
@@ -35,7 +34,6 @@ class FloatingService : Service() {
     private var tts: TtsManager? = null
     private var longPressRunnable: Runnable? = null
     private var overlayView: View? = null
-    private var recognizer: TextRecognizer? = null
 
     companion object {
         private const val TAG = "FloatingService"
@@ -59,9 +57,6 @@ class FloatingService : Service() {
         createFloatingButton()
         startForegroundServiceWithNotification()
     }
-
-    private fun getRecognizer(): TextRecognizer =
-        recognizer ?: HybridOcr.createRecognizer().also { recognizer = it }
 
 
 
@@ -95,11 +90,28 @@ class FloatingService : Service() {
         return START_STICKY
     }
 
+    private fun realDisplaySize(): android.graphics.Point {
+        return try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = windowManager.currentWindowMetrics.bounds
+                android.graphics.Point(b.width(), b.height())
+            } else {
+                val p = android.graphics.Point()
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.getRealSize(p)
+                p
+            }
+        } catch (e: Exception) {
+            val dm = resources.displayMetrics
+            android.graphics.Point(dm.widthPixels, dm.heightPixels)
+        }
+    }
+
     private fun createDisplayOnce() {
         if (virtualDisplay != null) return
         if (mediaProjection == null) { restoreButton(); return }
-        val m = resources.displayMetrics
-        val reader = ImageReader.newInstance(m.widthPixels, m.heightPixels, PixelFormat.RGBA_8888, 3)
+        val m = realDisplaySize()
+        val reader = ImageReader.newInstance(m.x, m.y, PixelFormat.RGBA_8888, 3)
         idleReader = reader
         reader.setOnImageAvailableListener({ r ->
             val img = try { r.acquireLatestImage() } catch (e: Exception) { null }
@@ -110,10 +122,10 @@ class FloatingService : Service() {
             }
         }, main)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "ScreenCapture", m.widthPixels, m.heightPixels, m.densityDpi,
+            "ScreenCapture", m.x, m.y, resources.displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC, reader.surface, null, main)
         if (virtualDisplay == null) Log.e(TAG, "createVirtualDisplay returned NULL")
-        else Log.i(TAG, "virtual display created ${m.widthPixels}x${m.heightPixels}")
+        else Log.i(TAG, "virtual display created ${m.x}x${m.y}")
     }
 
     private fun startForegroundServiceWithNotification() {
@@ -157,8 +169,6 @@ class FloatingService : Service() {
         latestImage = null
         try { idleReader?.close() } catch (e: Exception) {}
         idleReader = null
-        try { recognizer?.close() } catch (e: Exception) {}
-        recognizer = null
         if (this::floatingView.isInitialized && floatingViewAdded) {
             floatingViewAdded = false
             try { windowManager.removeView(floatingView) } catch (e: Exception) {}
@@ -282,9 +292,9 @@ class FloatingService : Service() {
     }
 
     private fun imageToBitmap(image: android.media.Image): Bitmap? {
-        val m = resources.displayMetrics
-        val w = m.widthPixels
-        val h = m.heightPixels
+        // Frame geometry comes from the Image itself, NOT from realDisplaySize():
+        // some devices/scalers deliver a differently sized or padded buffer, and
+        // cropping it with the display size shifts every OCR box on screen.
         var padded: Bitmap? = null
         var bmp: Bitmap? = null
         return try {
@@ -293,17 +303,27 @@ class FloatingService : Service() {
             val pixelStride = p.pixelStride
             val buffer = p.buffer
             buffer.rewind()
-            val paddedWidth = rowStride / pixelStride
-            val height = buffer.remaining() / rowStride
-            if (paddedWidth <= 0 || height <= 0) {
-                Log.w(TAG, "bad frame geometry paddedWidth=$paddedWidth h=$height")
+            if (rowStride <= 0 || pixelStride <= 0) {
+                Log.w(TAG, "bad strides row=$rowStride px=$pixelStride")
                 null
             } else {
-                padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
-                padded.copyPixelsFromBuffer(buffer)
-                val full = Bitmap.createBitmap(padded, 0, 0, minOf(w, paddedWidth), minOf(h, height))
-                bmp = if (full === padded) padded.copy(Bitmap.Config.ARGB_8888, false) else full
-                bmp
+                val paddedWidth = rowStride / pixelStride
+                val height = buffer.remaining() / rowStride
+                // Image.width/height are the real frame dimensions.
+                val cropW = minOf(image.width, paddedWidth)
+                val cropH = minOf(image.height, height)
+                if (cropW <= 0 || cropH <= 0) {
+                    Log.w(TAG, "bad frame geometry paddedW=$paddedWidth h=$height img=${image.width}x${image.height}")
+                    null
+                } else {
+                    padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+                    padded.copyPixelsFromBuffer(buffer)
+                    val full = Bitmap.createBitmap(padded, 0, 0, cropW, cropH)
+                    bmp = if (full === padded) padded.copy(Bitmap.Config.ARGB_8888, false) else full
+                    if (cropW != paddedWidth || cropH != height)
+                        Log.i(TAG, "frame padded=${paddedWidth}x$height cropped=${cropW}x$cropH")
+                    bmp
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "frame conversion failed", t)
@@ -412,11 +432,15 @@ class FloatingService : Service() {
                 }
             }
 
-            val rec = getRecognizer()
+            val ocrPrefs = getSharedPreferences("settings", MODE_PRIVATE)
             Thread {
                 try {
                     Log.i(TAG, "OCR start")
-                    val result = HybridOcr.recognize(applicationContext, bitmap, rec)
+                    // DIQQAT: OCR tili ovoz (tts_language) tilidan OLINMAYDI.
+                    // Foydalanuvchi o'zbekcha o'qitayotib ruscha skrinshot olishi
+                    // mumkin — skrinshotdagi matn tilini matnning o'zi hal qiladi.
+                    val ocrLang = ocrPrefs.getString("ocr_language", "auto") ?: "auto"
+                    val result = HybridOcr.recognize(applicationContext, bitmap, ocrLang)
                     Log.i(TAG, "OCR done: words=${result.words.size}")
                     main.post {
                         try {
@@ -451,7 +475,10 @@ class FloatingService : Service() {
                     Toast.makeText(this, localizedContext.getString(R.string.toast_ocr_wait), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                val selected = selectView.getSelectedTextOnly()
+                // OCR xatolarini ("Nynbt" -> "Пульт") nusxalashdan oldin tuzatamiz.
+                // Qatorlarni saqlovchi variant ishlatiladi — oddiy fixOcrErrors()
+                // ichidagi "\\s+" -> " " qator ko'chirishni ham o'chirib tashlaydi.
+                val selected = TextSanitizer.fixOcrErrorsPreservingLines(selectView.getSelectedTextOnly())
                 if (selected.isNotBlank()) {
                     val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cb.setPrimaryClip(ClipData.newPlainText("TextGrabber", selected))

@@ -1,0 +1,207 @@
+package com.textgrabber.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.RectF
+import android.util.Log
+import com.googlecode.tesseract.android.TessBaseAPI
+import java.io.File
+
+/**
+ * Kirill + lotin OCR — Tesseract.
+ *
+ * Nima uchun "rus+eng" ARALASH paket: zamonaviy ekranlarda matn ARALASH
+ * bo'ladi — "MTS 5G", "Wi-Fi", "Xiaomi_DB88_5G", "Pixel", "SIM-карты".
+ * Faqat "rus" paketi lotin belgilarni bilmaydi va ularni eng yaqin kirill
+ * harfiga aylantiradi: MTS -> "МТ$", Wi-Fi -> "МИ-Е1", Pixel -> "Рихе!".
+ *
+ * Tarix: ilgari aralash paket "Билайн" -> "6unaŭH" bergan edi. Sabab paket
+ * emas, KOD XATOSI edi — HybridOcr langFor() natijasini TesseractOcr.recognize()
+ * ga uzatardi, u ichida langFor() ni QAYTA chaqirib "rus" -> "rus+eng" qilardi
+ * (har qanday noma'lum qiymat else shoxiga tushardi). Endi langFor() IDEMPOTENT
+ * va recognize() uni qayta chaqirmaydi.
+ */
+object TesseractOcr {
+    private const val TAG = "OCR-DIAG"
+    private var tess: TessBaseAPI? = null
+    private var currentLang: String? = null
+
+    /**
+     * Ishlatiladigan traineddata paketlari:
+     *   rus.traineddata + eng.traineddata (aralash), uzb_cyrl.traineddata
+     *
+     * IDEMPOTENT: langFor(langFor(x)) == langFor(x).
+     * Bu MUHIM — aks holda "rus+eng" ikki marta qo'llanib buziladi.
+     */
+    fun langFor(lang: String): String = when (lang.trim().lowercase()) {
+        "ru", "rus", "rus+eng" -> "rus+eng"
+        "en", "eng" -> "en"
+        "uz", "uzb_cyrl" -> "uzb_cyrl"
+        else -> "rus+eng"                // "auto" -> kirill + lotin
+    }
+
+    private fun ensureData(ctx: Context): String {
+        val dir = File(ctx.filesDir, "tessdata")
+        dir.mkdirs()
+        for (name in listOf("rus.traineddata", "uzb_cyrl.traineddata", "eng.traineddata")) {
+            val out = File(dir, name)
+            if (!out.exists() || out.length() == 0L) {
+                try {
+                    ctx.assets.open("tessdata/$name").use { input ->
+                        out.outputStream().use { input.copyTo(it) }
+                    }
+                } catch (e: Exception) {
+                    Log.i(TAG, "traineddata yuklanmadi: $name")
+                }
+            }
+        }
+        return ctx.filesDir.absolutePath
+    }
+
+    /**
+     * OCR uchun tayyorlash:
+     *   1. Kulrang (grayscale) — Tesseract rangli kanallar bilan ishlamaydi,
+     *      rangli fon (ikonka, rasm) shovqinini yo'qotadi.
+     *   2. QORA FONDA OQ MATN bo'lsa — INVERT qilamiz.
+     *      Tesseract oq fon + qora matnga o'rgatilgan. Telegram dark mode,
+     *      kechki rejim kabi holatlarda matn oq, fon qora bo'ladi va
+     *      Tesseract harflar konturini o'qib, "Информации" -> "VHHOPMaLųuu"
+     *      kabi natija beradi.
+     *
+     * @param scale kattalashtirish (kichik UI shriftlari uchun)
+     */
+    private fun preprocess(src: Bitmap, scale: Float): Bitmap {
+        val w = (src.width * scale).toInt().coerceAtLeast(1)
+        val h = (src.height * scale).toInt().coerceAtLeast(1)
+
+        // 1) Kulrang + masshtab: bitta o'tishda
+        val gray = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        paint.colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+        Canvas(gray).drawBitmap(src, null, android.graphics.Rect(0, 0, w, h), paint)
+
+        // 2) Yorqinlik bo'yicha qaror: fon qorammi yoki oqmi?
+        //    Namuna olamiz (har 16-piksel) — butun rasmni aylanish shart emas.
+        var sum = 0L
+        var n = 0
+        val px = IntArray(1)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                gray.getPixels(px, 0, 1, x, y, 1, 1)
+                sum += (px[0] and 0xFF)  // ko'k kanal = kulrang qiymat
+                n++
+                x += 16
+            }
+            y += 16
+        }
+        val mean = if (n > 0) sum / n else 255L
+        val inverted = mean < 128L   // fon qoraroq -> invert kerak
+
+        if (!inverted) return gray
+
+        // 3) Invert
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val invPaint = Paint()
+        invPaint.colorFilter = ColorMatrixColorFilter(ColorMatrix(
+            floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        ))
+        Canvas(out).drawBitmap(gray, 0f, 0f, invPaint)
+        gray.recycle()
+        Log.i(TAG, "preprocess: mean=$mean invert=$inverted ${w}x$h")
+        return out
+    }
+
+    /**
+     * @param langCode TAYYOR Tesseract paketi ("rus", "eng", "uzb_cyrl").
+     *                 Bu yerda langFor() QAYTA chaqirilmaydi.
+     */
+    @Synchronized
+    fun recognize(ctx: Context, bmp: Bitmap, langCode: String = "rus"): HybridOcr.Result {
+        val code = langFor(langCode)
+        return try {
+            if (tess != null && currentLang != code) {
+                try { tess?.recycle() } catch (e: Exception) {}
+                tess = null
+                currentLang = null
+            }
+            val api = tess ?: TessBaseAPI().also { t ->
+                if (!t.init(ensureData(ctx), code)) {
+                    t.recycle()
+                    throw IllegalStateException("Tesseract init failed: $code")
+                }
+                // SPARSE_TEXT: ekran matni tarqoq — PSM_AUTO bloklarni yeb qo'yadi.
+                t.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+                // DIQQAT: bu yerga VAR_CHAR_BLACKLIST yozmang. Lotin harflarini
+                // taqiqlash "Wi-Fi", "MTS 5G", URL kabi lotin so'zlarni buzadi.
+                tess = t
+                currentLang = code
+            }
+
+            // 2x yetarli: 16px UI shrifti -> 32px, Tesseract uchun optimal.
+            // 4x (2880x6240 = 72MB bitmap) xotirani behuda yeydi.
+            val prepared = preprocess(bmp, scale = 2.0f)
+            try {
+                api.setImage(prepared)
+                api.getUTF8Text()
+
+                val words = mutableListOf<TextSelectView.W>()
+                val iter = api.resultIterator
+                val lvlWord = TessBaseAPI.PageIteratorLevel.RIL_WORD
+                val lvlLine = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+                var line = 0
+                var first = true
+                if (iter != null) {
+                    iter.begin()
+                    do {
+                        if (!first && iter.isAtBeginningOf(lvlLine)) line++
+                        first = false
+                        val w = iter.getUTF8Text(lvlWord)
+                        val r = iter.getBoundingRect(lvlWord)
+                        val conf = iter.confidence(lvlWord)
+                        if (!w.isNullOrBlank() && r != null && conf >= MIN_CONF) {
+                            words.add(TextSelectView.W(
+                                text = w.trim(),
+                                box = RectF(
+                                    r.left / 2.0f, r.top / 2.0f,
+                                    r.right / 2.0f, r.bottom / 2.0f
+                                ),
+                                line = line
+                            ))
+                        }
+                    } while (iter.next(lvlWord))
+                    iter.delete()
+                }
+
+                val sb = StringBuilder()
+                var lastLine = -1
+                for (w in words) {
+                    if (lastLine != -1 && w.line != lastLine) sb.append("\n")
+                    else if (sb.isNotEmpty()) sb.append(" ")
+                    sb.append(w.text)
+                    lastLine = w.line
+                }
+                Log.i(TAG, "Tesseract[$code] so'zlar=${words.size}")
+                HybridOcr.Result(sb.toString().trim(), words)
+            } finally {
+                if (!prepared.isRecycled) prepared.recycle()
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Tesseract failed ($code)", e)
+            HybridOcr.Result("", emptyList())
+        }
+    }
+
+    /** Ishonch chegarasi. SPARSE_TEXT'da ball past; 5 dan quyi shovqin. */
+    private const val MIN_CONF = 5f
+}
