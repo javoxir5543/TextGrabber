@@ -196,7 +196,10 @@ object HybridOcr {
         val mlWords = ml.words
         val replaced = tess.words.map { w ->
             val text = w.text
-            if (text.any { isDefinitelyCyrillic(it) }) w
+            // Bitta harf (kirill "в", "у") ruscha so'z bo'lishi mumkin — uni
+            // ML Kit lotin o'qishi bilan almashtirmaymiz. Aniq kirill so'zlar
+            // ham Tesseract'dan qoladi.
+            if (text.length == 1 || text.any { isDefinitelyCyrillic(it) }) w
             else {
                 val m = bestOverlappingLatinWord(w.box, mlWords)
                 if (m != null && m.text.count { isLatin(it) } >= 1)
@@ -237,7 +240,11 @@ object HybridOcr {
             val text = w.text
             val step1 = TextSanitizer.fixRussianOcr(text)
             val converted = when {
-                step1 == text && isPureLookalikeWord(step1) ->
+                // Bitta harfni lotinga aylantirmaymiz: kirill "в", "у" bu
+                // ruscha SO'Z bo'lishi mumkin ("b", "y" EMAS). Faqat ko'p
+                // harfli so'zlar (masalan "Ру4") lotin xatosi bo'lishi ehtimoli
+                // yuqori — ularnigina o'giramiz.
+                step1 == text && step1.length >= 2 && isPureLookalikeWord(step1) ->
                     convertLookalikesToLatin(step1)
                 else -> step1
             }
