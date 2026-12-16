@@ -212,8 +212,8 @@ object TextSanitizer {
         var result = Regex("""\b(\d{1,3})[-.\s]*($whitelist)\b""", RegexOption.IGNORE_CASE).replace(input) { m ->
             val num = m.groupValues[1]
             val word = m.groupValues[2]
-            // "0" (va faqat nollar) — tartib soni emas, oddiy raqam ("nol").
-            val ord = if (num.all { it == '0' }) num else (map[num] ?: "$num$suffix")
+            // "0" — tartib soni emas, oddiy raqam ("nol"). Hech qachon "inchi" emas.
+            val ord = if (num.all { it == '0' }) "nol" else (map[num] ?: "$num$suffix")
             "$ord $word"
         }
 
@@ -232,16 +232,16 @@ object TextSanitizer {
             if (skipStems.any { cleanWord.startsWith(it) }) {
                 m.value // Valyuta bo'lsa, hech narsa qo'shmaymiz
             } else {
-                // "0" (va faqat nollar) — tartib soni emas, oddiy raqam ("nol").
-            val ord = if (num.all { it == '0' }) num else (map[num] ?: "$num$suffix")
+                // "0" — tartib soni emas, oddiy raqam ("nol"). Hech qachon "inchi" emas.
+                val ord = if (num.all { it == '0' }) "nol" else (map[num] ?: "$num$suffix")
                 "$ord $word"
             }
         }
 
         result = Regex("""(?<=^|[.!?]\s)(\d{1,3})[.)]\s""").replace(result) { m ->
             val num = m.groupValues[1]
-            // "0" (va faqat nollar) — tartib soni emas, oddiy raqam ("nol").
-            val ord = if (num.all { it == '0' }) num else (map[num] ?: "$num$suffix")
+            // "0" — tartib soni emas, oddiy raqam ("nol"). Hech qachon "inchi" emas.
+            val ord = if (num.all { it == '0' }) "nol" else (map[num] ?: "$num$suffix")
             "$ord. "
         }
 
@@ -279,7 +279,9 @@ object TextSanitizer {
     }
 
     private fun numToUz(n: Long): String {
-        if (n == 0L) return "нол"  // Cyrillic — Madina to'g'ri o'qiydi
+        // Bu ovoz (Madina/Sardor) LOTIN ovozi. Kirillcha "нол" yozilsa, ovoz
+        // uni buzuq o'qiydi. Shuning uchun lotin yozuvida beramiz.
+        if (n == 0L) return "nol"
         if (n < 0) return "minus ${numToUz(-n)}"
         val ones = arrayOf("", "bir", "ikki", "uch", "to'rt", "besh", "olti", "yetti", "sakkiz", "to'qqiz")
         val tens = arrayOf("", "o'n", "yigirma", "o'ttiz", "qirq", "ellik", "oltmish", "yetmish", "sakson", "to'qson")
