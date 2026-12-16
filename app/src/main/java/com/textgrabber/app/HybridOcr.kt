@@ -48,8 +48,16 @@ object HybridOcr {
             return sanitizeTesseractWords(tess)
         }
 
-        // auto / uz: kirill ekran (rus yoki o'zbek-kirill).
-        if (cyr >= CYRILLIC_SCREEN_MIN) {
+        // auto / uz: KIRILL ekranni aniqlash.
+        //
+        // DIQQAT: Tesseract aralash modeli ("uzb_cyrl+rus+eng") TOZA LOTIN
+        // so'zlariga ham soxta kirill harflar qo'shadi ("Barcha" -> "Вагспа",
+        // "amallari" -> "атаПап", "APK" -> "АРК"). Shu sababli "kirill ekran"
+        // deb faqat kirill harflar KO'P va lotindan kamida UCHDAN-BIR bo'lsa
+        // hisoblaymiz (cyr >= lat/2). Aks holda bu LOTIN ekran — uni ML Kit
+        // lotin modeli toza o'qiydi, Tesseract emas.
+        val lat = latinCount(tess.text)
+        if (cyr >= CYRILLIC_SCREEN_MIN && cyr * 2 >= lat) {
             // Tesseract ikkala alifboni saqlaydi, lekin lotin so'zlarini
             // kirill o'tkirishigina o'qishi mumkin ("IPv4" -> "Ру4",
             // "IPv6" -> "1Руб"). Bu xatolarni TextSanitizer.fixRussianOcr
@@ -59,9 +67,8 @@ object HybridOcr {
             // ("адрес" -> "anpec", "Поддержка" -> "noAnepk"). Shuning uchun
             // kirill ekranda ML Kit'ga O'TMAYMIZ, aks holda xato xarflar
             // qo'shiladi.
-            val sanitized = sanitizeTesseractWords(tess)
-            Log.d(TAG, "Cyrillic screen (cyr=$cyr) -> Tesseract + sanitizer")
-            return sanitized
+            Log.d(TAG, "Cyrillic screen (cyr=$cyr lat=$lat) -> Tesseract + sanitizer")
+            return sanitizeTesseractWords(tess)
         }
 
         // Lotin ekrani (ingliz / o'zbek-lotin): ML Kit lotin modeli bilan
@@ -70,24 +77,20 @@ object HybridOcr {
         // ekranlari o'rtacha Tesseract natijasida qolar edi -> matn yomon ajralardi.
         val ml = fixLookalikes(recognizeMlKit(bmp))
         if (ml.text.any { it == 'ŭ' || it == 'ő' }) return tess
-        // AGAR Tesseract natijasi lotin+kirill aralash bo'lsa, ML Kit'ga o'tMAYMIZ:
-        // ML Kit faqat LOTIN modelidir, u kirill harflarni lotin o'tkirishlariga
-        // aylantiradi (masalan кир'ilл -> kiri'll, "а" -> "a", "р" -> "p").
-        // Shuning uchun aralash matnda xarflar aralashadi va "aniq xar bilinmaydi"
-        // xatosi beradi. Tesseract ikkala alifboni saqlaydi — uni qolgan qilamiz.
-        if (isMixedScript(tess.text)) return sanitizeTesseractWords(tess)
-        return if (score(ml) > score(tess)) ml else tess
+        // Bu lotin ekran (kirill ko'p emas). ML Kit lotin modeli Tesseract'ning
+        // aralash modelidan toza o'qiydi, shuning uchun ishonchliroq bo'lsa —
+        // ML Kit natijasini olamiz.
+        return if (score(ml) >= score(tess)) ml else tess
     }
 
     private fun score(r: Result) = r.words.sumOf { minOf(it.text.count { c -> c.isLetterOrDigit() }, 12) }
     private fun cyrillicCount(s: String) = s.count { it in 'Ѐ'..'ӿ' }
+    private fun latinCount(s: String) = s.count { isLatin(it) }
 
     /** Lotin harfi (a-z, A-Z). */
     private fun isLatin(c: Char) = c in 'A'..'Z' || c in 'a'..'z'
     /** Kirill harf (Unicode kirill diapazoni). */
     private fun isCyrillic(c: Char) = c in 'Ѐ'..'ӿ'
-    /** Matnda lotin va kirill harflari IKKALASI ham bor bo'lsa true. */
-    private fun isMixedScript(s: String) = s.any { isLatin(it) } && s.any { isCyrillic(it) }
 
     /**
      * Kirill harflarining lotin harflariga o'xshash nusxalari va ularning lotin ekvivalenti.
