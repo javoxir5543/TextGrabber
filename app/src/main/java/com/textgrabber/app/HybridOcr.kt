@@ -147,23 +147,25 @@ object HybridOcr {
 
     /**
      * Bitta-harfli shovqin bo'lagi: Tesseract ba'zan bitta so'zni bo'laklarga
-     * bo'lib yuboradi va bu harf qo'shni so'zga "yopishib" turadi
-     * (masalan "адрес"+"м"+"IPv6"). Faqat shunday YOPISHGAN bitta harflarni
-     * shovqin deb hisoblaymiz — yolg'iz turgan haqiqiy harflar saqlanadi.
+     * bo'lib yuboradi va o'sha bo'lak ikki qo'shni so'z orasiga "qisilib"
+     * turadi (masalan "адрес"+"м"+"IPv6" -> "м" ikki tomondan ham tig'iz).
+     * Faqat shu holatni shovqin deb hisoblaymiz. Yolg'iz yoki bir tomoni
+     * ochiq turgan haqiqiy bitta harflar ("и", "в", "у") saqlanadi.
      */
     private fun isFragmentNoise(w: TextSelectView.W, all: List<TextSelectView.W>): Boolean {
         if (w.text.length != 1) return false
         val h = w.box.height().coerceAtLeast(1f)
+        val touch = h * 0.1f
+        var leftTouch = false; var rightTouch = false
         for (o in all) {
             if (o === w || o.line != w.line) continue
-            val gap = when {
-                o.box.right <= w.box.left -> w.box.left - o.box.right
-                w.box.right <= o.box.left -> o.box.left - w.box.right
-                else -> 0f
+            when {
+                o.box.right <= w.box.left -> if (w.box.left - o.box.right < touch) leftTouch = true
+                o.box.left >= w.box.right -> if (o.box.left - w.box.right < touch) rightTouch = true
+                else -> { leftTouch = true; rightTouch = true } // kesishib turadi
             }
-            if (gap < h * 0.12f) return true
         }
-        return false
+        return leftTouch && rightTouch
     }
 
     /** Box bilan eng ko'p ustunlik bergan (overlap) lotin ML Kit so'zini topadi. */
