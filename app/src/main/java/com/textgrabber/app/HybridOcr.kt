@@ -145,6 +145,27 @@ object HybridOcr {
     private fun isDefinitelyCyrillic(c: Char) =
         isCyrillic(c) && c !in CYRILLIC_TO_LATIN && c !in AMBIGUOUS_CYRILLIC
 
+    /**
+     * Bitta-harfli shovqin bo'lagi: Tesseract ba'zan bitta so'zni bo'laklarga
+     * bo'lib yuboradi va bu harf qo'shni so'zga "yopishib" turadi
+     * (masalan "адрес"+"м"+"IPv6"). Faqat shunday YOPISHGAN bitta harflarni
+     * shovqin deb hisoblaymiz — yolg'iz turgan haqiqiy harflar saqlanadi.
+     */
+    private fun isFragmentNoise(w: TextSelectView.W, all: List<TextSelectView.W>): Boolean {
+        if (w.text.length != 1) return false
+        val h = w.box.height().coerceAtLeast(1f)
+        for (o in all) {
+            if (o === w || o.line != w.line) continue
+            val gap = when {
+                o.box.right <= w.box.left -> w.box.left - o.box.right
+                w.box.right <= o.box.left -> o.box.left - w.box.right
+                else -> 0f
+            }
+            if (gap < h * 0.12f) return true
+        }
+        return false
+    }
+
     /** Box bilan eng ko'p ustunlik bergan (overlap) lotin ML Kit so'zini topadi. */
     private fun bestOverlappingLatinWord(box: RectF, ml: List<TextSelectView.W>): TextSelectView.W? {
         var best: TextSelectView.W? = null
@@ -198,13 +219,10 @@ object HybridOcr {
     private fun sanitizeTesseractWords(r: Result): Result {
         if (r.words.isEmpty()) return r
 
-        // 1. Tek-harfli kirill "shum" so'zlarini olib tashlaymiz
-        //    (Tesseract shunchaki nuqtalar/xarflarini alohida so'z deb
-        //    aniqlay oladi). Haqiqiy bitta-harfli sozlar (lotin "a", "I" va h.k.)
-        //    saqlanadi.
-        val filtered = r.words.filterNot { w ->
-            w.text.length == 1 && w.text.any { isCyrillic(it) }
-        }
+        // 1. Faqat qo'shni so'zga "yopishib" qolgan bitta-harfli bo'laklarni
+        //    olib tashlaymiz ("адрес"+"м"+"IPv6"). Yolg'iz turgan haqiqiy
+        //    bitta harflar (ro'yxat "а)", bog'lovchilar "и", "в", "у") saqlanadi.
+        val filtered = r.words.filterNot { isFragmentNoise(it, r.words) }
 
         // 2. Har bir so'zni qayta qayta to'g'iramiz:
         //    a) Avval fixRussianOcr aniq xatolarni to'zatadi (masalan

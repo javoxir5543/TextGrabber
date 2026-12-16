@@ -271,14 +271,13 @@ object TesseractOcr {
                 val r = iter.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
                 val conf = iter.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD)
                 if (!text.isNullOrEmpty() && r != null && conf >= MIN_CONF && text.any { it.isLetterOrDigit() }) {
-                    if (text.length == 1 && !text[0].isDigit()) { /* single non-digit noise */ }
-                    else {
-                        val box = RectF(r.left / sx, r.top / sy, r.right / sx, r.bottom / sy)
-                        val big = box.width() * box.height() > maxArea
-                        if (box.height() >= MIN_WORD_HEIGHT && box.width() >= MIN_WORD_WIDTH &&
-                            (!big || conf >= 70f) && (conf >= 60f || isTextRegion(srcLum, srcW, srcH, box)))
-                            words.add(RawWord(text, box, conf))
-                    }
+                    val box = RectF(r.left / sx, r.top / sy, r.right / sx, r.bottom / sy)
+                    val big = box.width() * box.height() > maxArea
+                    // Bitta harflar ham saqlanadi; yopishib qolgan bo'laklar
+                    // HybridOcr.sanitizeTesseractWords'da filtrlanadi.
+                    if (box.height() >= MIN_WORD_HEIGHT && box.width() >= MIN_WORD_WIDTH &&
+                        (!big || conf >= 70f) && (conf >= 60f || isTextRegion(srcLum, srcW, srcH, box)))
+                        words.add(RawWord(text, box, conf))
                 }
             } while (iter.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
             iter.delete()
