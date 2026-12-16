@@ -70,7 +70,9 @@ class TtsManager(private val context: Context) {
               .replace(Regex("[\\p{So}\\p{Cs}•·|_*#~^]"), " ")
               .replace(Regex("\\s{2,}"), " ")
               .trim()
-        }.filter { it.count { ch -> ch.isLetterOrDigit() } >= 2 }
+        // Faqat BO'SH bo'laklarni tashlaymiz. Diqqat: avval ">= 2 belgi" sharti
+        // bilan yakka raqam/harf ham o'chib ketardi ("0" -> "нол" o'qilmasdi).
+        }.filter { it.any { ch -> ch.isLetterOrDigit() } }
 
         val combinedText = cleanTextList.joinToString(". ")
         val safeChunks = splitTextIntoSafeChunks(combinedText, 800)
