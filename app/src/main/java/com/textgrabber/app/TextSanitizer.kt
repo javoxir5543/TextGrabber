@@ -212,7 +212,8 @@ object TextSanitizer {
         var result = Regex("""\b(\d{1,3})[-.\s]*($whitelist)\b""", RegexOption.IGNORE_CASE).replace(input) { m ->
             val num = m.groupValues[1]
             val word = m.groupValues[2]
-            val ord = map[num] ?: "$num$suffix"
+            // "0" (va faqat nollar) — tartib soni emas, oddiy raqam ("nol").
+            val ord = if (num.all { it == '0' }) num else (map[num] ?: "$num$suffix")
             "$ord $word"
         }
 
@@ -231,14 +232,16 @@ object TextSanitizer {
             if (skipStems.any { cleanWord.startsWith(it) }) {
                 m.value // Valyuta bo'lsa, hech narsa qo'shmaymiz
             } else {
-                val ord = map[num] ?: "$num$suffix"
+                // "0" (va faqat nollar) — tartib soni emas, oddiy raqam ("nol").
+            val ord = if (num.all { it == '0' }) num else (map[num] ?: "$num$suffix")
                 "$ord $word"
             }
         }
 
         result = Regex("""(?<=^|[.!?]\s)(\d{1,3})[.)]\s""").replace(result) { m ->
             val num = m.groupValues[1]
-            val ord = map[num] ?: "$num$suffix"
+            // "0" (va faqat nollar) — tartib soni emas, oddiy raqam ("nol").
+            val ord = if (num.all { it == '0' }) num else (map[num] ?: "$num$suffix")
             "$ord. "
         }
 
