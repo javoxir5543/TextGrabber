@@ -103,6 +103,13 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putBoolean("show_notification", isChecked).apply()
         }
 
+        // OCR: rasmdan matnni oqishni yoqish/o'chirish
+        val chkOcrEnabled = findViewById<CheckBox>(R.id.chkOcrEnabled)
+        chkOcrEnabled.isChecked = prefs.getBoolean("ocr_enabled", true)
+        chkOcrEnabled.setOnCheckedChangeListener { _, isChecked ->
+            prefs.edit().putBoolean("ocr_enabled", isChecked).apply()
+        }
+
         if (Build.VERSION.SDK_INT >= 33) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 101)

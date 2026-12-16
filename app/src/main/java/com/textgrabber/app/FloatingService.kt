@@ -421,6 +421,15 @@ class FloatingService : Service() {
             var ocrDone = false
             var isReading = false
 
+            // OCR tugagach avtomatik ravishda BELGILASH rejimini yoqamiz.
+            // Foydalanuvchi darhol matnni belgilab nusxalashi mumkin, zoom uchun
+            // esa rejimni bir marta o'chirib qo'yadi.
+            fun enableSelectMode() {
+                selectView.selectMode = true
+                btnToggleMode.text = localizedContext.getString(R.string.overlay_select_mode)
+                btnToggleMode.setBackgroundColor(0xFF4CAF50.toInt())
+            }
+
             // O'qish tugaganda yoki stop bosilganda tugmani asl holatiga qaytarish
             tts?.onSpeechFinished = {
                 main.post {
@@ -433,20 +442,39 @@ class FloatingService : Service() {
             }
 
             val ocrPrefs = getSharedPreferences("settings", MODE_PRIVATE)
+            // Foydalanuvchi "Rasmdan matnni oqish (OCR)" ni o'chirgan bo'lsa,
+            // rasmni hali ko'rsatamiz, lekin OCRni ishga tushirmaymiz — shuning
+            // uchun nusxalash/o'qish tugmalari "OCR o'chirilgan" deb xabar beradi.
+            val ocrEnabled = ocrPrefs.getBoolean("ocr_enabled", true)
             Thread {
                 try {
-                    Log.i(TAG, "OCR start")
-                    // DIQQAT: OCR tili ovoz (tts_language) tilidan OLINMAYDI.
-                    // Foydalanuvchi o'zbekcha o'qitayotib ruscha skrinshot olishi
-                    // mumkin — skrinshotdagi matn tilini matnning o'zi hal qiladi.
-                    val ocrLang = ocrPrefs.getString("ocr_language", "auto") ?: "auto"
-                    val result = HybridOcr.recognize(applicationContext, bitmap, ocrLang)
-                    Log.i(TAG, "OCR done: words=${result.words.size}")
+                    Log.i(TAG, "OCR start (enabled=$ocrEnabled)")
+                    val result = if (ocrEnabled) {
+                        // DIQQAT: OCR tili ovoz (tts_language) tilidan OLINMAYDI.
+                        // Foydalanuvchi o'zbekcha o'qitayotib ruscha skrinshot olishi
+                        // mumkin — skrinshotdagi matn tilini matnning o'zi hal qiladi.
+                        val ocrLang = ocrPrefs.getString("ocr_language", "auto") ?: "auto"
+                        HybridOcr.recognize(applicationContext, bitmap, ocrLang).also { r ->
+                            Log.i(TAG, "OCR done words=${r.words.size} lang=$ocrLang")
+                        }
+                    } else {
+                        Log.i(TAG, "OCR o'chirilgan foydalanuvchi tomonidan")
+                        HybridOcr.Result("", emptyList())
+                    }
+                    // Asosiy thread'da og'ir ish qilmaymiz: PhotoView + 2000+ so'z
+                    // va birinchi chizish "baggy" bo'lmasin.
                     main.post {
                         try {
                             if (overlayView === root) {
                                 selectView.setWords(result.words, photoView)
+                                // Avval o'chirilgan bo'lsa ham, matn kelgach belgilash
+                                // rejimini yoqamiz (belgilanmasa zoom qoladi).
+                                if (ocrPrefs.getBoolean("auto_select_mode", true) && result.words.isNotEmpty())
+                                    enableSelectMode()
                                 ocrDone = true
+                                if (!ocrEnabled) {
+                                    Toast.makeText(this, localizedContext.getString(R.string.toast_ocr_off), Toast.LENGTH_LONG).show()
+                                }
                             }
                         } catch (e: Exception) { Log.e(TAG, "setWords error", e) }
                     }
@@ -471,14 +499,23 @@ class FloatingService : Service() {
             }
 
             btnCopy.setOnClickListener {
+                if (!ocrEnabled) {
+                    Toast.makeText(this, localizedContext.getString(R.string.toast_ocr_off), Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 if (!ocrDone) {
                     Toast.makeText(this, localizedContext.getString(R.string.toast_ocr_wait), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
+                // Belgilanmagan bo'lsa — BARCHA matn nusxalanadi. Avval faqat
+                // "tanlangan" talab qilinardi; foydalanuvchi belgilash rejimini
+                // ochmasa "Iltimos, avval matnni belgilang" chiqardi
+                // -> "rasmdan matn copiya ishlamayapti".
+                val raw = selectView.getSelectedTextOnly().ifBlank { selectView.getTextFrom(0) }
                 // OCR xatolarini ("Nynbt" -> "Пульт") nusxalashdan oldin tuzatamiz.
                 // Qatorlarni saqlovchi variant ishlatiladi — oddiy fixOcrErrors()
                 // ichidagi "\\s+" -> " " qator ko'chirishni ham o'chirib tashlaydi.
-                val selected = TextSanitizer.fixOcrErrorsPreservingLines(selectView.getSelectedTextOnly())
+                val selected = TextSanitizer.fixOcrErrorsPreservingLines(raw)
                 if (selected.isNotBlank()) {
                     val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cb.setPrimaryClip(ClipData.newPlainText("TextGrabber", selected))
@@ -489,6 +526,10 @@ class FloatingService : Service() {
             }
 
             btnRead.setOnClickListener {
+                if (!ocrEnabled) {
+                    Toast.makeText(this, localizedContext.getString(R.string.toast_ocr_off), Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 if (!ocrDone) {
                     Toast.makeText(this, localizedContext.getString(R.string.toast_ocr_wait), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener

@@ -20,12 +20,12 @@ object TesseractOcr {
     private const val MAX_SCALE = 2.0f
     private const val MAX_WORK_PIXELS = 9_000_000
     private const val TILE = 64
-    private const val MIN_TILE_CONTRAST = 45
+    private const val MIN_TILE_CONTRAST = 30
     private const val INK_MARGIN = 6
-    private const val MIN_CONF = 30f
+    private const val MIN_CONF = 15f
     private const val MIN_WORD_HEIGHT = 4f
     private const val MIN_WORD_WIDTH = 2f
-    private const val MIN_REGION_SD = 10.0
+    private const val MIN_REGION_SD = 6.0
     private val BLACK = 0xFF000000.toInt()
     private val WHITE = 0xFFFFFFFF.toInt()
 
@@ -36,7 +36,11 @@ object TesseractOcr {
         "ru", "rus", "rus+eng" -> "rus+eng"
         "en", "eng" -> "eng"
         "uz", "uzb_cyrl", "uzb_cyrl+eng" -> "uzb_cyrl+eng"
-        else -> "rus+eng"
+        // "auto" (va noma'lum tillar): biriktirilgan uchala modelni ishlatamiz,
+        // shunda o'zbek (kirill), rus va ingliz/lotin matni ham o'qiladi.
+        // Avvalgi "rus+eng" standarti uzb_cyrl'ni UMUMAN yuklamasdi, shuning
+        // uchun o'zbekcha matn yomon tanilardi -> "rasmdan matn ajratilmaydi".
+        else -> "uzb_cyrl+rus+eng"
     }
 
     private fun ensureData(ctx: Context): String {
@@ -58,22 +62,29 @@ object TesseractOcr {
             tess = null; currentLang = null
         }
         val path = ensureData(ctx)
-        val attempts = mutableListOf(code to TessBaseAPI.OEM_LSTM_ONLY, code to TessBaseAPI.OEM_DEFAULT)
+        // Til nomzodlari: eng aniq (ko'p tilli) dan boshlab, muvaffaqiyatsiz
+        // bo'lsa kichikroq to'plamlarga tushamiz. Shunda biror model yuklanmasa
+        // ham OCR bo'sh qaytmaydi, ishlayveradi.
+        val langs = linkedSetOf(code)
         if (code.contains("+")) {
-            val f = code.substringBefore("+")
-            attempts.add(f to TessBaseAPI.OEM_LSTM_ONLY); attempts.add(f to TessBaseAPI.OEM_DEFAULT)
+            langs.add("uzb_cyrl+rus+eng")
+            langs.add("rus+eng")
+            langs.add("uzb_cyrl+eng")
         }
-        for ((lang, oem) in attempts) {
-            val t = TessBaseAPI()
-            val ok = try { t.init(path, lang, oem) } catch (e: Throwable) { false }
-            if (ok) {
-                t.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
-                try { t.setVariable("user_defined_dpi", "300") } catch (_: Exception) {}
-                tess = t; currentLang = code
-                Log.i(TAG, "init OK lang=$lang oem=$oem")
-                return t
+        langs.add("eng"); langs.add("rus"); langs.add("uzb_cyrl")
+        for (lang in langs) {
+            for (oem in intArrayOf(TessBaseAPI.OEM_LSTM_ONLY, TessBaseAPI.OEM_DEFAULT)) {
+                val t = TessBaseAPI()
+                val ok = try { t.init(path, lang, oem) } catch (e: Throwable) { false }
+                if (ok) {
+                    t.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+                    try { t.setVariable("user_defined_dpi", "300") } catch (_: Exception) {}
+                    tess = t; currentLang = code
+                    Log.i(TAG, "init OK lang=$lang oem=$oem (requested=$code)")
+                    return t
+                }
+                try { t.recycle() } catch (_: Exception) {}
             }
-            try { t.recycle() } catch (_: Exception) {}
         }
         throw IllegalStateException("Tesseract init failed: $code")
     }
@@ -204,8 +215,46 @@ object TesseractOcr {
     }
 
     private class RawWord(val text: String, val box: RectF, val conf: Float, var line: Int = 0)
+
+    /**
+     * `adaptiveBinarize` natijasini teskari qilish (oq <-> qora).
+     * Ba'zi ekranlarda matn och fonda qora bo'ladi va adaptiv Otsu noto'g'ri
+     * polyarlik tanlaydi (masalan, ustuvor rasm/fon bo'lsa). Bunday holatda
+     * teskari tasvir Tesseract uchun o'qiladigan bo'ladi. Natija keshlanmaydi
+     * — faqat asosiy urinish bo'sh qaytganda chaqiriladi (vaqt tejash uchun).
+     */
+    private fun invertedBinarize(gray: Bitmap): Bitmap? {
+        val base = adaptiveBinarize(gray) ?: return null
+        return try {
+            val w = base.width; val h = base.height
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val src = IntArray(w)
+            val dst = IntArray(w)
+            for (y in 0 until h) {
+                base.getPixels(src, 0, w, 0, y, w, 1)
+                for (x in 0 until w) {
+                    val c = src[x]
+                    val v = ((c shr 16) and 0xFF)
+                    dst[x] = if (v > 127) BLACK else WHITE
+                }
+                out.setPixels(dst, 0, w, 0, y, w, 1)
+            }
+            out
+        } catch (t: Throwable) { Log.w(TAG, "invert failed", t); null } finally { base.recycle() }
+    }
     private class Pass(val words: List<RawWord>, val text: String, val score: Float) {
         fun toResult() = HybridOcr.Result(text, words.map { TextSelectView.W(it.text, RectF(it.box), it.line) })
+    }
+
+    /**
+     * Ikki urinishni taqqoslash: avval haqiqiy so'z soni, keyin ishonch.
+     * Faqat `score` (conf yig'indisi) bo'yicha taqqoslash xato edi: kam so'z
+     * topgan urinish tasodifan yuqori ishonch bilan yutib ketardi.
+     */
+    private fun betterPass(a: Pass, b: Pass?): Boolean {
+        if (b == null) return true
+        val wa = a.words.size.toDouble(); val wb = b.words.size.toDouble()
+        return if (wa != wb) wa > wb else a.score > b.score
     }
 
     private fun runPass(api: TessBaseAPI, bmp: Bitmap, srcLum: ByteArray, srcW: Int, srcH: Int, label: String): Pass {
@@ -227,7 +276,7 @@ object TesseractOcr {
                         val box = RectF(r.left / sx, r.top / sy, r.right / sx, r.bottom / sy)
                         val big = box.width() * box.height() > maxArea
                         if (box.height() >= MIN_WORD_HEIGHT && box.width() >= MIN_WORD_WIDTH &&
-                            (!big || conf >= 70f) && isTextRegion(srcLum, srcW, srcH, box))
+                            (!big || conf >= 70f) && (conf >= 60f || isTextRegion(srcLum, srcW, srcH, box)))
                             words.add(RawWord(text, box, conf))
                     }
                 }
@@ -237,7 +286,7 @@ object TesseractOcr {
         assignLines(words)
         val text = buildText(words)
         val score = words.sumOf { it.conf.toDouble() }.toFloat()
-        Log.i(TAG, "pass[$label] words=${words.size} sx=$sx sy=$sy")
+        Log.i(TAG, "pass[$label] words=${words.size} score=${score.toInt()} sx=$sx sy=$sy")
         return Pass(words, text, score)
     }
 
@@ -298,7 +347,26 @@ object TesseractOcr {
                 val weak = best == null || best.words.size < 4 || (best.words.isNotEmpty() && best.score / best.words.size < 55f)
                 if (weak) {
                     val second = runPass(api, gray, srcLum, bmp.width, bmp.height, "gray")
-                    if (best == null || second.score > best.score) best = second
+                    if (best == null || betterPass(second, best)) best = second
+                }
+                // Uchinchi urinish: past kontrastli (qorong'i fon, ko'k/qora
+                // matn, rasm ustidagi yozuv) holatlar uchun INVERT qilingan
+                // binarizatsiya. Avval faqat ikki urinish bor edi va bu
+                // holatlarda natija butunlay bo'sh chiqardi -> "matn
+                // ajratilmayapti".
+                if (best == null || best.words.isEmpty()) {
+                    val inv = invertedBinarize(gray)
+                    if (inv != null) {
+                        try {
+                            val third = runPass(api, inv, srcLum, bmp.width, bmp.height, "inv")
+                            if (best == null || betterPass(third, best)) best = third
+                        } finally { inv.recycle() }
+                    }
+                }
+                if (best != null) {
+                    // Eng yaxshi natija tanlandi; API'ni keyingi chaqiruv uchun
+                    // tayyor holatda qoldiramiz (setImage har safar o'zi qiladi).
+                    Log.i(TAG, "best=${best.words.size} words")
                 }
                 val result = best?.toResult() ?: HybridOcr.Result("", emptyList())
                 Log.i(TAG, "Tesseract[$code] src=${bmp.width}x${bmp.height} scale=$scale words=${result.words.size} time=${android.os.SystemClock.uptimeMillis() - t0}ms")

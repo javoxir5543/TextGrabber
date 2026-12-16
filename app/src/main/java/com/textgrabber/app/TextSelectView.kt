@@ -17,7 +17,17 @@ class TextSelectView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
     private companion object { const val OUTLINE_VIEWPORT_LIMIT = 400; const val TOUCH_SLOP_SCREEN_PX = 12f }
 
     var selectMode = false
-        set(v) { field = v; invalidate() }
+        set(v) {
+            field = v
+            // Zoom rejimida bu panel touch'ni YUTMASLIGI kerak: ustida turgani
+            // uchun aks holda PhotoView'ning zoom/pan'i butunlay ishlamaydi.
+            // Warpgacha (v1.2) panel `isClickable = true` bilan yaratilardi va
+            // `onTouchEvent` `!selectMode` da `false` qaytarsa ham, clickable
+            // View ACTION_DOWN'ni o'zi "iste'mol qilgan" deb hisoblanadi va
+            // PhotoView'ga yetkazmaydi -> "rasm bilan ishlash yaxshi emas".
+            isClickable = v
+            invalidate()
+        }
 
     private var words = listOf<W>()
     private var pv: PhotoView? = null
@@ -29,10 +39,23 @@ class TextSelectView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
     private val scratch = RectF(); private val viewRect = RectF()
     private val drawMatrix = Matrix(); private val matrixValues = FloatArray(9); private val hitPoint = FloatArray(2)
 
-    init { isClickable = true; isFocusable = true }
+    init { isClickable = false; isFocusable = false }
 
     fun setWords(list: List<W>, photoView: PhotoView) {
         pv = photoView; words = list; sel.clear(); removeMode = false
+        // OCR baribir matn tartibida (yuqoridan pastga, chapdan o'ngga) so'z
+        // qaytaradi, lekin ikki model aralashtirilganda tartib buzilishi mumkin.
+        // Tartibga solamiz: belgilash (getTextFrom/getSelectionText) va butun
+        // matn bir xil tartibda chiqadi -> "nusxa" to'g'ri bo'ladi.
+        if (list.size > 1) {
+            val sorted = list.sortedWith(compareBy({ it.line }, { it.box.left }))
+            val renum = HashMap<Int, Int>()
+            var next = 0
+            words = sorted.map { w ->
+                val nl = renum.getOrPut(w.line) { next++ }
+                W(w.text, w.box, nl)
+            }
+        }
         photoView.setOnMatrixChangeListener { invValid = false; invalidate() }
         invValid = false
         val d = photoView.drawable
@@ -71,7 +94,18 @@ class TextSelectView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
         hitPoint[0] = x; hitPoint[1] = y
         inverseMatrix().mapPoints(hitPoint)
         val slop = (TOUCH_SLOP_SCREEN_PX / scaleOf(matrix())).coerceAtLeast(2f)
-        var best = -1; var bestDist = Float.MAX_VALUE
+        // 1-bosqich: nuqta so'z chegarasi ICHIDA bo'lsa, shuni olamiz (eng kichik box ustun).
+        // 2-bosqich: aks holda slop ichida eng yaqin markazli so'z.
+        var best = -1; var bestArea = Float.MAX_VALUE
+        for (i in words.indices) {
+            val b = words[i].box
+            if (b.contains(hitPoint[0], hitPoint[1])) {
+                val area = b.width() * b.height()
+                if (area < bestArea) { bestArea = area; best = i }
+            }
+        }
+        if (best >= 0) return best
+        var bestDist = Float.MAX_VALUE
         for (i in words.indices) {
             scratch.set(words[i].box); scratch.inset(-slop, -slop)
             if (scratch.contains(hitPoint[0], hitPoint[1])) {
@@ -84,7 +118,11 @@ class TextSelectView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (!selectMode) return false
+        if (!selectMode) {
+            // Belgilash rejimi o'chiq: bu panel barmoqni "yutmaydi" va o'zi
+            // hech qanday harakatni tan olmaydi -> touch PhotoView'ga o'tadi.
+            return false
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -118,7 +156,15 @@ class TextSelectView @JvmOverloads constructor(c: Context, a: AttributeSet? = nu
         return sb.toString().trim()
     }
 
-    fun getSelectionText(): String { if (sel.isEmpty()) return ""; return sel.sorted().joinToString(" ") { words[it].text } }
+    fun getSelectionText(): String = getSelectedTextOnly()
+
+    fun hasWords(): Boolean = words.isNotEmpty()
+
+    /**
+     * Butun matn — so'zlar tartibida, qator ko'chirishlari bilan.
+     * Nusxalash uchun: belgilangan bo'lsa tanlangan qism, aks holda hammasi.
+     */
+    fun getAllText(): String = getTextFrom(0)
 
     fun getSelectedTextOnly(): String {
         if (sel.isEmpty()) return ""

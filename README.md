@@ -15,7 +15,8 @@
 ## 🇬🇧 English
 
 ### ✨ Features
-- **Screen OCR**: Capture any screen and extract text using Tesseract & Google ML Kit.
+- **Hybrid OCR**: Google ML Kit for Latin text, Tesseract with smart correction for Cyrillic. Mixed Latin + Cyrillic text (e.g. `IPv4-адрес`, `RTCPeerConnection`) is read correctly.
+- **OCR on/off**: Disable text recognition in settings when you only need the screenshot (the image, zoom and pan still work).
 - **Text Selection**: Select specific words or paragraphs directly from the screenshot.
 - **Edge TTS (Online)**: High-quality, natural-sounding voices for Uzbek (Madina, Sardor), Russian (Svetlana), and English (Aria).
 - **Auto-Update**: Built-in update checker via GitHub Releases.
@@ -34,7 +35,8 @@
 ## 🇷🇺 Русский
 
 ### ✨ Возможности
-- **OCR экрана**: Захват экрана и распознавание текста с помощью Tesseract и Google ML Kit.
+- **Гибридный OCR**: Google ML Kit для латиницы, Tesseract с умной коррекцией для кириллицы. Смешанный текст латиница + кириллица (например, `IPv4-адрес`, `RTCPeerConnection`) распознаётся корректно.
+- **OCR вкл/выкл**: Отключите распознавание текста в настройках, если нужен только скриншот (изображение, зум и перемещение продолжают работать).
 - **Выделение текста**: Выделяйте нужные слова или абзацы прямо на скриншоте.
 - **Edge TTS (Онлайн)**: Качественные голоса для узбекского (Madina, Sardor), русского (Svetlana) и английского (Aria).
 - **Автообновление**: Встроенная проверка обновлений через GitHub Releases.
@@ -53,7 +55,8 @@
 ## 🇺🇿 O'zbekcha
 
 ### ✨ Imkoniyatlar
-- **Ekran OCR**: Ekrandan rasm olib, Tesseract va Google ML Kit orqali matnni ajratib olish.
+- **Gibrid OCR**: Lotin matn uchun Google ML Kit, kirill matn uchun aqlli to'g'irlashli Tesseract. Aralash lotin + kirill matn (masalan, `IPv4-адрес`, `RTCPeerConnection`) to'g'ri o'qiladi.
+- **OCR yoqish/o'chirish**: Faqat skrinshot kerak bo'lsa, sozlamalardan matn o'qishni o'chirish mumkin (rasm, zoom va surish ishlayveradi).
 - **Matn belgilash**: Skrinshot ustidan kerakli so'z yoki paragraflarni belgilash.
 - **Edge TTS (Onlayn)**: O'zbek (Madina, Sardor), Rus (Svetlana) va Ingliz (Aria) tillari uchun yuqori sifatli, tabiiy ovozlar.
 - **Avtomatik yangilanish**: GitHub Releases orqali yangilanishlarni avtomatik tekshirish.

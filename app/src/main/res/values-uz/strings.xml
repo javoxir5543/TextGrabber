@@ -8,6 +8,9 @@
     <string name="btn_open_text">Matnni ochish</string>
     <string name="btn_copy_all">Hammasini nusxalash</string>
     <string name="chk_notification">Natijani bildirishnomada ko\'rsatish</string>
+    <string name="ocr_pref_title">Rasmdan matnni oqish (OCR)</string>
+    <string name="ocr_pref_summary">Skrinshotdan matnni ajratib olishni yoqish/o\'chirish. Agar lotin va kirill harflar bir xil joyda bo\'lsa va xarflar aralash bo\'lsa, uni o\'chirishingiz mumkin.</string>
+    <string name="toast_ocr_off">Rasmdan matn oqish o\'chirilgan. Iltimos, sozlamalardan uni yoqing.</string>
     <string name="toast_copied">Matn nusxalandi!</string>
     <string name="toast_stopped">Suzuvchi tugma o\'chirildi</string>
     <string name="lang_auto">Tizim tili (Avto)</string>

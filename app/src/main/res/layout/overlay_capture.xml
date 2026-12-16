@@ -77,9 +77,14 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <!-- Barmoq ikkita panel (PhotoView + TextSelectView) orasida tegmang:
+             panelni "pass-through" qilamiz. Aks holda barmoqning ustidagi panel
+             touch'ni yutib yuboradi va zoom/pan ishlamaydi. -->
         <com.textgrabber.app.TextSelectView
             android:id="@+id/selectViewOverlay"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent"
+            android:clickable="false"
+            android:focusable="false" />
     </FrameLayout>
 </LinearLayout>

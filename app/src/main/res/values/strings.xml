@@ -8,6 +8,9 @@
     <string name="btn_open_text">Open text</string>
     <string name="btn_copy_all">Copy all</string>
     <string name="chk_notification">Show result in notification</string>
+    <string name="ocr_pref_title">Read text from image (OCR)</string>
+    <string name="ocr_pref_summary">Enable/disable extracting text from screenshots. If Latin and Cyrillic are mixed and characters get confused, you can turn it off.</string>
+    <string name="toast_ocr_off">Reading text from image is disabled. Enable it in settings.</string>
     <string name="toast_copied">Text copied!</string>
     <string name="toast_stopped">Floating button disabled</string>
     <string name="lang_auto">System language (Auto)</string>

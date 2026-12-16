@@ -32,23 +32,41 @@ object TextSanitizer {
         var t = input
         val exactFixes = mapOf(
             "6unaŭH" to "Билайн",
-            "6unaŭH" to "Билайн",
             "6unaŭh" to "Билайн",
             "lanka 6es.." to "Папка без",
             "lanka őe3" to "Папка без",
             "lanka 6es" to "Папка без",
             "TocycnyrM" to "Госуслуги",
-            "TocycnyrM" to "Госуслуги",
-            "lepetoñyik" to "Переводчик",
             "lepetoñyik" to "Переводчик",
             "KapTbl" to "Карты",
-            "KapTbl" to "Карты",
             "lovck" to "Поиск",
-            "lovck" to "Поиск",
-            "Ypancnó" to "Уралсиб",
             "Ypancnó" to "Уралсиб",
             "Ha6op" to "Набор",
-            "Ha6op" to "Набор"
+            // Tesseract kirill modeli lotin so'zlarini kirill o'tkirishiga
+            // aylatishi mumkin (masalan "IPv4" -> "РУу4"). Bunday xorlashlarni
+            // aniq to'g'irlaymiz.
+            "Ру4-адрес" to "IPv4-адрес",
+            "Ру4" to "IPv4",
+            "РУу4-адрес" to "IPv4-адрес",
+            "РУу4" to "IPv4",
+            "1Руб-адрес" to "IPv6-адрес",
+            "1Руб" to "IPv6",
+            "1Р-адрес" to "IP-адрес",
+            "1Р" to "IP",
+            "IPy4-адрес" to "IPv4-адрес",
+            "IPy4" to "IPv4",
+            "IPV6-адрес" to "IPv6-адрес",
+            "IPV6" to "IPv6",
+            "IP-anpec" to "IP-адрес",
+            "IP-agpec" to "IP-адрес",
+            "anpec" to "адрес",
+            "agpec" to "адрес",
+            // Tesseract "API" ni "AR!" deb o'qishi mumkin.
+            "Поддержка AR!" to "Поддержка API",
+            "AR!" to "API",
+            // Tesseract kirill modeli "RTCPeerConnection" ni
+            // "ЕКТСРеегСоппесПог" deb xato o'qishi mumkin.
+            "ЕКТСРеегСоппесПог" to "RTCPeerConnection"
         )
         
         for ((wrong, right) in exactFixes) {
