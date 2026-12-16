@@ -57,18 +57,23 @@ object HybridOcr {
         // hisoblaymiz (cyr >= lat/2). Aks holda bu LOTIN ekran — uni ML Kit
         // lotin modeli toza o'qiydi, Tesseract emas.
         val lat = latinCount(tess.text)
-        if (cyr >= CYRILLIC_SCREEN_MIN && cyr * 2 >= lat) {
-            // Tesseract ikkala alifboni saqlaydi, lekin lotin so'zlarini
-            // kirill o'tkirishigina o'qishi mumkin ("IPv4" -> "Ру4",
-            // "IPv6" -> "1Руб"). Bu xatolarni TextSanitizer.fixRussianOcr
-            // orqali so'z bo'yicha to'g'rilaymiz, box va qator joyini saqlab.
-            //
-            // ML Kit faqat LOTIN modelidir — u kirillni garbage deb o'qiydi
-            // ("адрес" -> "anpec", "Поддержка" -> "noAnepk"). Shuning uchun
-            // kirill ekranda ML Kit'ga O'TMAYMIZ, aks holda xato xarflar
-            // qo'shiladi.
-            Log.d(TAG, "Cyrillic screen (cyr=$cyr lat=$lat) -> Tesseract + sanitizer")
-            return sanitizeTesseractWords(tess)
+        if (cyr >= CYRILLIC_SCREEN_MIN) {
+            if (cyr * 2 >= lat) {
+                // Kirill ustun (rus yoki o'zbek-kirill): faqat Tesseract +
+                // sanitizer. Bu yerda ML Kit yaramaydi (u kirillni garbage
+                // o'qiydi: "адрес" -> "anpec").
+                Log.d(TAG, "Cyrillic screen (cyr=$cyr lat=$lat) -> Tesseract + sanitizer")
+                return sanitizeTesseractWords(tess)
+            }
+            // ARALASH ekran, LOTIN ustun (masalan ruscha UI + o'zbekcha matn).
+            // Bitta dvigatel yaramaydi: ML Kit lotinni toza o'qiydi, Tesseract
+            // lotinni buzadi ("tag'i" -> "ТауПаг", "commit" -> "сотт").
+            // Tesseract kirillni saqlaydi, ML Kit kirillni buzadi. Shuning
+            // uchun ikkalasini so'z-joyi (box) bo'yicha birlashtiramiz.
+            val ml = recognizeMlKit(bmp)
+            Log.d(TAG, "Mixed screen (cyr=$cyr lat=$lat) -> ML Kit + Tesseract merge")
+            return if (ml.text.any { it == 'ŭ' || it == 'ő' }) sanitizeTesseractWords(tess)
+                   else mergeMixed(tess, ml)
         }
 
         // Lotin ekrani (ingliz / o'zbek-lotin): ML Kit lotin modeli bilan
@@ -127,6 +132,56 @@ object HybridOcr {
     /** Kirill lookalike harflarni lotinga aylatadi (masalan "Ру4" -> "Ry4"). */
     private fun convertLookalikesToLatin(word: String): String {
         return word.map { c -> CYRILLIC_TO_LATIN[c] ?: c }.joinToString("")
+    }
+
+    /**
+     * Lotin harfiga o'xshab ketadigan, lekin "aniq kirill" hisoblanmaydigan
+     * harflar (г ~ r, п ~ n, л ~ n). Bular so'zning lotin yoki kirill ekanini
+     * bir o'zi hal qila olmaydi.
+     */
+    private val AMBIGUOUS_CYRILLIC = setOf('г', 'п', 'л', 'Г', 'П', 'Л')
+
+    /** Aniq kirill harf (д, ж, з, и, ь, ю... — lotinga o'xshamaydi). */
+    private fun isDefinitelyCyrillic(c: Char) =
+        isCyrillic(c) && c !in CYRILLIC_TO_LATIN && c !in AMBIGUOUS_CYRILLIC
+
+    /** Box bilan eng ko'p ustunlik bergan (overlap) lotin ML Kit so'zini topadi. */
+    private fun bestOverlappingLatinWord(box: RectF, ml: List<TextSelectView.W>): TextSelectView.W? {
+        var best: TextSelectView.W? = null
+        var bestFrac = 0.35f
+        val area = (box.right - box.left) * (box.bottom - box.top)
+        if (area <= 0f) return null
+        for (m in ml) {
+            if (!m.text.any { isLatin(it) }) continue
+            val left = maxOf(box.left, m.box.left); val right = minOf(box.right, m.box.right)
+            val top = maxOf(box.top, m.box.top); val bottom = minOf(box.bottom, m.box.bottom)
+            if (left >= right || top >= bottom) continue
+            val frac = ((right - left) * (bottom - top)) / area
+            if (frac > bestFrac) { bestFrac = frac; best = m }
+        }
+        return best
+    }
+
+    /**
+     * Aralash (lotin ustun) ekran uchun: Tesseract so'zlaridan aniq kirill
+     * harfi BO'LMAGANLARINI shu joydagi ML Kit lotin o'qishi bilan
+     * almashtiradi (box va qator Tesseract'dan olinadi — tartib saqlanadi).
+     * Aniq kirill so'zlar ("Использовано") Tesseract'dan qoladi.
+     */
+    private fun mergeMixed(tess: Result, ml: Result): Result {
+        if (tess.words.isEmpty()) return tess
+        val mlWords = ml.words
+        val replaced = tess.words.map { w ->
+            val text = w.text
+            if (text.any { isDefinitelyCyrillic(it) }) w
+            else {
+                val m = bestOverlappingLatinWord(w.box, mlWords)
+                if (m != null && m.text.count { isLatin(it) } >= 1)
+                    TextSelectView.W(m.text, w.box, w.line)
+                else w
+            }
+        }
+        return sanitizeTesseractWords(Result(tess.text, replaced))
     }
 
     /**
