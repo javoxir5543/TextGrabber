@@ -307,12 +307,22 @@ object TextSanitizer {
         }
     }
 
-    private fun numToRu(n: Long): String {
-        if (n == 0L) return "нол"
-        if (n < 0) return "минус ${numToRu(-n)}"
-        val ones = arrayOf("", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять",
-            "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать",
-            "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать")
+    private fun numToRu(n: Long): String = numToRuBase(n, feminine = false)
+
+    // Thousand needs feminine 1/2 ("одна тысяча", "две тысячи").
+    private fun numToRuFem(n: Long): String = numToRuBase(n, feminine = true)
+
+    private fun numToRuBase(n: Long, feminine: Boolean): String {
+        if (n == 0L) return "ноль"
+        if (n < 0) return "минус ${numToRuBase(-n, feminine)}"
+        val ones = if (feminine)
+            arrayOf("", "одна", "две", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять",
+                "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать",
+                "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать")
+        else
+            arrayOf("", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять",
+                "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать",
+                "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать")
         val tens = arrayOf("", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят",
             "семьдесят", "восемьдесят", "девяносто")
         val hundreds = arrayOf("", "сто", "двести", "триста", "четыреста", "пятьсот",
@@ -325,19 +335,28 @@ object TextSanitizer {
             }
             n < 1000 -> {
                 val h = (n / 100).toInt(); val rest = n % 100
-                // "сто" (100), "двести" (200)
                 val hStr = hundreds[h]
-                if (rest == 0L) hStr else "$hStr ${numToRu(rest)}"
+                if (rest == 0L) hStr else "$hStr ${numToRuBase(rest, feminine)}"
             }
             n < 1_000_000 -> {
                 val th = n / 1000; val rest = n % 1000
-                // "тысяча" (1000), "две тысячи" (2000), "пять тысяч" (5000)
-                val thStr = if (th == 1L && rest == 0L) "тысяча" else "${numToRu(th)} тысяч"
+                val thWord = when {
+                    th % 10 == 1L && th % 100 != 11L -> "тысяча"
+                    th % 10 in 2..4 && th % 100 !in 12..14 -> "тысячи"
+                    else -> "тысяч"
+                }
+                val thNum = numToRuFem(th)
+                val thStr = if (th == 1L && rest == 0L) "тысяча" else "$thNum $thWord"
                 if (rest == 0L) thStr else "$thStr ${numToRu(rest)}"
             }
             n < 1_000_000_000L -> {
                 val m = n / 1_000_000L; val rest = n % 1_000_000L
-                val mStr = if (m == 1L && rest == 0L) "миллион" else "${numToRu(m)} миллионов"
+                val mWord = when {
+                    m % 10 == 1L && m % 100 != 11L -> "миллион"
+                    m % 10 in 2..4 && m % 100 !in 12..14 -> "миллиона"
+                    else -> "миллионов"
+                }
+                val mStr = if (m == 1L && rest == 0L) "миллион" else "${numToRu(m)} $mWord"
                 if (rest == 0L) mStr else "$mStr ${numToRu(rest)}"
             }
             else -> n.toString()
