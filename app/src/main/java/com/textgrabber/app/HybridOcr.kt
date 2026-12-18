@@ -58,22 +58,24 @@ object HybridOcr {
         // lotin modeli toza o'qiydi, Tesseract emas.
         val lat = latinCount(tess.text)
         if (cyr >= CYRILLIC_SCREEN_MIN) {
-            if (cyr * 2 >= lat) {
-                // Kirill ustun (rus yoki o'zbek-kirill): faqat Tesseract +
-                // sanitizer. Bu yerda ML Kit yaramaydi (u kirillni garbage
-                // o'qiydi: "адрес" -> "anpec").
-                Log.d(TAG, "Cyrillic screen (cyr=$cyr lat=$lat) -> Tesseract + sanitizer")
-                return sanitizeTesseractWords(tess)
+            // ARALASH ekran: ikkala alifbodagi so'z bor. MUHIM: hatto kirill
+            // USTUN bo'lsa ham (masalan ruscha tarjima ro'yxati, ichida bir-ikki
+            // o'zbekcha lotin so'z), Tesseract lotin so'zlarni kirill
+            // lookalike'ga aylantirib buzadi ("Xayr" -> "Хауг",
+            // "Ko'rishguncha" -> "Копепдипспа"). Shuning uchun ekranda kamida
+            // bir nechta lotin harf bo'lsa — ML Kit lotin natijasi bilan
+            // solishtiramiz va shu joydagi lotin so'zlarni tiklaymiz.
+            if (lat >= CYRILLIC_SCREEN_MIN) {
+                val ml = recognizeMlKit(bmp)
+                Log.d(TAG, "Mixed screen (cyr=$cyr lat=$lat) -> ML Kit + Tesseract merge")
+                return if (ml.text.any { it == 'ŭ' || it == 'ő' }) sanitizeTesseractWords(tess)
+                       else mergeMixed(tess, ml)
             }
-            // ARALASH ekran, LOTIN ustun (masalan ruscha UI + o'zbekcha matn).
-            // Bitta dvigatel yaramaydi: ML Kit lotinni toza o'qiydi, Tesseract
-            // lotinni buzadi ("tag'i" -> "ТауПаг", "commit" -> "сотт").
-            // Tesseract kirillni saqlaydi, ML Kit kirillni buzadi. Shuning
-            // uchun ikkalasini so'z-joyi (box) bo'yicha birlashtiramiz.
-            val ml = recognizeMlKit(bmp)
-            Log.d(TAG, "Mixed screen (cyr=$cyr lat=$lat) -> ML Kit + Tesseract merge")
-            return if (ml.text.any { it == 'ŭ' || it == 'ő' }) sanitizeTesseractWords(tess)
-                   else mergeMixed(tess, ml)
+            // Kirill deyarli yolg'iz (lotin oz): faqat Tesseract + sanitizer.
+            // Bu yerda ML Kit yaramaydi (u kirillni garbage o'qiydi:
+            // "адрес" -> "anpec").
+            Log.d(TAG, "Cyrillic screen (cyr=$cyr lat=$lat) -> Tesseract + sanitizer")
+            return sanitizeTesseractWords(tess)
         }
 
         // Lotin ekrani (ingliz / o'zbek-lotin): ML Kit lotin modeli bilan
@@ -141,6 +143,18 @@ object HybridOcr {
      */
     private val AMBIGUOUS_CYRILLIC = setOf('г', 'п', 'л', 'Г', 'П', 'Л')
 
+    // Rus tilida tez-tez uchraydigan va faqat "lookalike" (lotin harfiga
+    // o'xshash) harflardan iborat so'zlar. Ularni lotinga aylantirish yoki
+    // ML Kit bilan almashtirish MUMKIN EMAS, aks holda "Нет" -> "Net",
+    // "На" -> "Na", "она" -> "ona" kabi buzilishlar chiqadi.
+    private val RUSSIAN_KEEP = setOf(
+        "он", "она", "оно", "но", "по", "то", "со", "на", "от", "во", "не", "ее", "его", "ему",
+        "кто", "как", "так", "там", "тут", "нет", "все", "вас", "нам", "нас", "вам", "сам", "сама",
+        "про", "пока", "год", "гора", "много", "круг", "что", "это", "эта", "эти", "тот", "та", "те",
+        "вы", "мы", "ты", "я", "их", "им", "ей", "ещё", "еще", "уже", "или", "для", "при", "без",
+        "под", "над", "через", "да", "до", "за", "из", "об", "ни"
+    )
+
     /** Aniq kirill harf (д, ж, з, и, ь, ю... — lotinga o'xshamaydi). */
     private fun isDefinitelyCyrillic(c: Char) =
         isCyrillic(c) && c !in CYRILLIC_TO_LATIN && c !in AMBIGUOUS_CYRILLIC
@@ -154,6 +168,9 @@ object HybridOcr {
      */
     private fun isFragmentNoise(w: TextSelectView.W, all: List<TextSelectView.W>): Boolean {
         if (w.text.length != 1) return false
+        // Raqamni (masalan "0") hech qachon "shovqin" deb tashlamaymiz —
+        // u haqiqiy ma'lumot, ikki so'z orasida tig'iz bo'lsa ham.
+        if (w.text[0].isDigit()) return false
         val h = w.box.height().coerceAtLeast(1f)
         val touch = h * 0.1f
         var leftTouch = false; var rightTouch = false
@@ -196,13 +213,20 @@ object HybridOcr {
         val mlWords = ml.words
         val replaced = tess.words.map { w ->
             val text = w.text
-            // Bitta harf (kirill "в", "у") ruscha so'z bo'lishi mumkin — uni
-            // ML Kit lotin o'qishi bilan almashtirmaymiz. Aniq kirill so'zlar
-            // ham Tesseract'dan qoladi.
-            if (text.length == 1 || text.any { isDefinitelyCyrillic(it) }) w
+            val lower = text.lowercase()
+            // Bitta harf (kirill "в", "у") yoki ruscha keng tarqalgan
+            // lookalike so'z ("Нет", "На") — almashtirmaymiz.
+            if (text.length == 1 || lower in RUSSIAN_KEEP) w
             else {
+                val definite = text.any { isDefinitelyCyrillic(it) }
                 val m = bestOverlappingLatinWord(w.box, mlWords)
-                if (m != null && m.text.count { isLatin(it) } >= 1)
+                // ML Kit natijasi o'zbekcha apostrofga ega bo'lsa ("Ko'rishguncha")
+                // yoki Tesseract so'zida aniq kirill yo'q bo'lsa — almashtiramiz.
+                // Aniq kirill so'zni (masalan ruscha "адрес") faqat ML Kit
+                // o'zbekcha apostrof bersa almashtiramiz — aks holda buziladi.
+                val mlLooksUzbek = m != null && (m.text.contains('\'') || m.text.contains('\u2018') || m.text.contains('\u2019'))
+                if ((!definite || (mlLooksUzbek && text.length >= 4)) &&
+                    m != null && m.text.count { isLatin(it) } >= 1)
                     TextSelectView.W(m.text, w.box, w.line)
                 else w
             }
@@ -241,10 +265,13 @@ object HybridOcr {
             val step1 = TextSanitizer.fixRussianOcr(text)
             val converted = when {
                 // Bitta harfni lotinga aylantirmaymiz: kirill "в", "у" bu
-                // ruscha SO'Z bo'lishi mumkin ("b", "y" EMAS). Faqat ko'p
-                // harfli so'zlar (masalan "Ру4") lotin xatosi bo'lishi ehtimoli
-                // yuqori — ularnigina o'giramiz.
-                step1 == text && step1.length >= 2 && isPureLookalikeWord(step1) ->
+                // ruscha SO'Z bo'lishi mumkin ("b", "y" EMAS). Ruscha
+                // keng tarqalgan so'zlarni ham aylantirmaymiz ("Нет" -> "Net"
+                // bo'lmasin). Faqat ko'p harfli boshqa so'zlar (masalan "Ру4")
+                // lotin xatosi bo'lishi ehtimoli yuqori — ularnigina o'giramiz.
+                step1 == text && step1.length >= 2 &&
+                    step1.lowercase() !in RUSSIAN_KEEP &&
+                    isPureLookalikeWord(step1) ->
                     convertLookalikesToLatin(step1)
                 else -> step1
             }

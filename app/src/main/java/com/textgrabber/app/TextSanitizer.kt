@@ -13,7 +13,23 @@ object TextSanitizer {
      */
     
     fun fixOcrErrors(input: String): String {
-        return input // Endi Tesseract o'zi to'g'ri o'qiydi, lug'at kerak emas
+        var t = input
+        // OCR "0" (nol) raqamini "O"/"o"/"О"/"о" deb o'qishi mumkin. Faqat
+        // RAQAM KONTEKSTIDA 0 ga o'giramiz — "O'zbek", "Ota", "Ok" so'zlari
+        // (raqamsiz) saqlanadi.
+        t = Regex("(?<=\\d)[OoОо]").replace(t) { "0" }
+        t = Regex("[OoОо](?=\\d)").replace(t) { "0" }
+        t = Regex("(?<=\\d[.,])[OoОо]").replace(t) { "0" }
+        t = Regex("[OoОо](?=[.,]\\d)").replace(t) { "0" }
+        // "O." / "O)" ro'yxat raqamlari -> "0." / "0)"
+        t = Regex("""(?<![\p{L}\d])[OoОо](?=[.)]\s)""").replace(t) { "0" }
+        // "O sinf", "O-variant" -> "0 sinf", "0-variant"
+        t = Regex(
+            "\\b[OoОо](?=[-.\\s]*(?:sinf|variant|bob|qism|bet|sahifa|dars|mavzu|misol|masala|sinif|" +
+            "класс|вариант|глава|часть|страница|урок|пример|class|grade|chapter|part|page|lesson|example)\\b)",
+            RegexOption.IGNORE_CASE
+        ).replace(t) { "0" }
+        return t
     }
 
     /**
