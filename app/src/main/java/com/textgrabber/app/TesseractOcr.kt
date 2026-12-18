@@ -28,6 +28,10 @@ object TesseractOcr {
     private const val MIN_REGION_SD = 6.0
     private val BLACK = 0xFF000000.toInt()
     private val WHITE = 0xFFFFFFFF.toInt()
+    // Mazmunli tinish belgilari: matnda "—", "/", "•" kabi belgilar alohida
+    // token bo'lib kelganda ham saqlanadi (avval "harf/raqam kerak" filtri
+    // ularni butunlay o'chirardi).
+    private val PUNCT_KEEP = setOf("—", "–", "-", "/", "•", "·")
 
     private var tess: TessBaseAPI? = null
     private var currentLang: String? = null
@@ -270,7 +274,8 @@ object TesseractOcr {
                 val text = iter.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)?.trim()
                 val r = iter.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
                 val conf = iter.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD)
-                if (!text.isNullOrEmpty() && r != null && conf >= MIN_CONF && text.any { it.isLetterOrDigit() }) {
+                if (!text.isNullOrEmpty() && r != null && conf >= MIN_CONF &&
+                    (text.any { it.isLetterOrDigit() } || text in PUNCT_KEEP)) {
                     val box = RectF(r.left / sx, r.top / sy, r.right / sx, r.bottom / sy)
                     val big = box.width() * box.height() > maxArea
                     // Bitta harflar ham saqlanadi; yopishib qolgan bo'laklar

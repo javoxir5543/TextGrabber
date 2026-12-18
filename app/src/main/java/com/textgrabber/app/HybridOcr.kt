@@ -68,8 +68,14 @@ object HybridOcr {
             if (lat >= CYRILLIC_SCREEN_MIN) {
                 val ml = recognizeMlKit(bmp)
                 Log.d(TAG, "Mixed screen (cyr=$cyr lat=$lat) -> ML Kit + Tesseract merge")
-                return if (ml.text.any { it == 'ŭ' || it == 'ő' }) sanitizeTesseractWords(tess)
-                       else mergeMixed(tess, ml)
+                // DIQQAT: avval ML Kit matnida 'ŭ'/'ő' (o'zbekcha apostrof)
+                // uchrasa butun merge bekor qilinardi — natijada Tesseract
+                // "va"->"ма"->"ma", "Xayr"->"Хауг", "Iltimos"->"IItimos",
+                // "zarur"->"2агиг" kabi xatolar tuzatilmasdan qolardi.
+                // Endi bunday so'zlar merge'da so'z darajasida o'tkazib
+                // yuboriladi (bestOverlappingLatinWord), qolgan so'zlar esa
+                // ML Kit bilan solishtiriladi.
+                return mergeMixed(tess, ml)
             }
             // Kirill deyarli yolg'iz (lotin oz): faqat Tesseract + sanitizer.
             // Bu yerda ML Kit yaramaydi (u kirillni garbage o'qiydi:
@@ -152,7 +158,10 @@ object HybridOcr {
         "кто", "как", "так", "там", "тут", "нет", "все", "вас", "нам", "нас", "вам", "сам", "сама",
         "про", "пока", "год", "гора", "много", "круг", "что", "это", "эта", "эти", "тот", "та", "те",
         "вы", "мы", "ты", "я", "их", "им", "ей", "ещё", "еще", "уже", "или", "для", "при", "без",
-        "под", "над", "через", "да", "до", "за", "из", "об", "ни"
+        "под", "над", "через", "да", "до", "за", "из", "об", "ни",
+        // "утро" faqat lookalike harflardan iborat (у,т,р,о) — himoyasiz
+        // "ytro" ga aylanardi.
+        "утро", "утра", "утром", "утру"
     )
 
     /** Aniq kirill harf (д, ж, з, и, ь, ю... — lotinga o'xshamaydi). */
@@ -171,6 +180,9 @@ object HybridOcr {
         // Raqamni (masalan "0") hech qachon "shovqin" deb tashlamaymiz —
         // u haqiqiy ma'lumot, ikki so'z orasida tig'iz bo'lsa ham.
         if (w.text[0].isDigit()) return false
+        // Tinish belgilari (—, /, •) ham shovqin emas — qator o'rtasida
+        // bo'lsa ham saqlanadi.
+        if (w.text[0] in "—–-/•·") return false
         val h = w.box.height().coerceAtLeast(1f)
         val touch = h * 0.1f
         var leftTouch = false; var rightTouch = false
@@ -193,6 +205,9 @@ object HybridOcr {
         if (area <= 0f) return null
         for (m in ml) {
             if (!m.text.any { isLatin(it) }) continue
+            // ML Kit o'zbekcha "o‘/g‘" ni "ŭ"/"ő" deb yozishi mumkin. Bunday
+            // so'z bilan almashtirmaymiz — Tesseract o'qishi saqlanadi.
+            if (m.text.any { it == 'ŭ' || it == 'ő' }) continue
             val left = maxOf(box.left, m.box.left); val right = minOf(box.right, m.box.right)
             val top = maxOf(box.top, m.box.top); val bottom = minOf(box.bottom, m.box.bottom)
             if (left >= right || top >= bottom) continue
@@ -213,22 +228,35 @@ object HybridOcr {
         val mlWords = ml.words
         val replaced = tess.words.map { w ->
             val text = w.text
-            val lower = text.lowercase()
-            // Bitta harf (kirill "в", "у") yoki ruscha keng tarqalgan
-            // lookalike so'z ("Нет", "На") — almashtirmaymiz.
-            if (text.length == 1 || lower in RUSSIAN_KEEP) w
-            else {
-                val definite = text.any { isDefinitelyCyrillic(it) }
-                val m = bestOverlappingLatinWord(w.box, mlWords)
-                // ML Kit natijasi o'zbekcha apostrofga ega bo'lsa ("Ko'rishguncha")
-                // yoki Tesseract so'zida aniq kirill yo'q bo'lsa — almashtiramiz.
-                // Aniq kirill so'zni (masalan ruscha "адрес") faqat ML Kit
-                // o'zbekcha apostrof bersa almashtiramiz — aks holda buziladi.
-                val mlLooksUzbek = m != null && (m.text.contains('\'') || m.text.contains('\u2018') || m.text.contains('\u2019'))
-                if ((!definite || (mlLooksUzbek && text.length >= 4)) &&
-                    m != null && m.text.count { isLatin(it) } >= 1)
-                    TextSelectView.W(m.text, w.box, w.line)
-                else w
+            // Lug'atdagi aniq tuzatishlarni ML Kit bilan solishtirishdan
+            // OLDIN qo'llaymiz ("Кесп" -> "вечер", "Хауг" -> "Xayr",
+            // "2агиг" -> "zarur"). Aniq tuzatish ishonchli — uni ML Kit
+            // o'qishi bilan almashtirmaymiz.
+            val fixed = TextSanitizer.fixRussianOcr(text)
+            if (fixed != text) {
+                TextSelectView.W(fixed, w.box, w.line)
+            } else {
+                val lower = text.lowercase()
+                // Bitta harf (kirill "в", "у") yoki ruscha keng tarqalgan
+                // lookalike so'z ("Нет", "На", "утро") — almashtirmaymiz.
+                if (text.length == 1 || lower in RUSSIAN_KEEP) w
+                else {
+                    val definite = text.any { isDefinitelyCyrillic(it) }
+                    val m = bestOverlappingLatinWord(w.box, mlWords)
+                    // ML Kit natijasi o'zbekcha apostrofga ega bo'lsa ("Ko'rishguncha")
+                    // yoki Tesseract so'zida aniq kirill yo'q bo'lsa — almashtiramiz.
+                    // Aniq kirill so'zni (masalan ruscha "адрес") faqat ML Kit
+                    // o'zbekcha apostrof bersa almashtiramiz — aks holda buziladi.
+                    val mlLooksUzbek = m != null && (m.text.contains('\'') || m.text.contains('\u2018') || m.text.contains('\u2019'))
+                    // "2агиг" kabi raqam bilan boshlanib, qolgani kirill bo'lgan
+                    // so'z — Tesseract lotin so'zni buzib o'qiganining belgisi.
+                    val digitCyrMix = text.length >= 3 && text[0].isDigit() &&
+                        text.drop(1).all { isCyrillic(it) }
+                    if ((!definite || digitCyrMix || (mlLooksUzbek && text.length >= 4)) &&
+                        m != null && m.text.count { isLatin(it) } >= 1)
+                        TextSelectView.W(m.text, w.box, w.line)
+                    else w
+                }
             }
         }
         return sanitizeTesseractWords(Result(tess.text, replaced))

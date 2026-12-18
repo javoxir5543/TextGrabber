@@ -82,7 +82,17 @@ object TextSanitizer {
             "AR!" to "API",
             // Tesseract kirill modeli "RTCPeerConnection" ni
             // "ЕКТСРеегСоппесПог" deb xato o'qishi mumkin.
-            "ЕКТСРеегСоппесПог" to "RTCPeerConnection"
+            "ЕКТСРеегСоппесПог" to "RTCPeerConnection",
+            // Foydalanuvchi skrinshotlarida tasdiqlangan xatolar:
+            // "Xayr" -> "Хауг", "вечер" -> "Кесп", "Iltimos" -> "IItimos",
+            // "zarur" -> "2агиг".
+            "Хауг" to "Xayr",
+            "хауг" to "Xayr",
+            "Кесп" to "вечер",
+            "кесп" to "вечер",
+            "IItimos" to "Iltimos",
+            "Iitimos" to "Iltimos",
+            "2агиг" to "zarur"
         )
         
         for ((wrong, right) in exactFixes) {
