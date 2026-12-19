@@ -98,7 +98,12 @@ object TextSanitizer {
             "кесп" to "вечер",
             "IItimos" to "Iltimos",
             "Iitimos" to "Iltimos",
-            "2агиг" to "zarur"
+            "2агиг" to "zarur",
+            // Tesseract kirill "Ь" ni "Б" deb o'qishi mumkin:
+            // "ОСЕЛЬТАМИВИР" -> "ОСЕЛБТАМИВИР".
+            "ОСЕЛБТАМИВИР" to "ОСЕЛЬТАМИВИР",
+            "Оселбтамивир" to "Осельтамивир",
+            "оселбтамивир" to "осельтамивир"
         )
         
         for ((wrong, right) in exactFixes) {
