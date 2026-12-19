@@ -31,7 +31,7 @@ object TesseractOcr {
     // Mazmunli tinish belgilari: matnda "—", "/", "•" kabi belgilar alohida
     // token bo'lib kelganda ham saqlanadi (avval "harf/raqam kerak" filtri
     // ularni butunlay o'chirardi).
-    private val PUNCT_KEEP = setOf("—", "–", "-", "/", "•", "·")
+    internal val PUNCT_KEEP = setOf("—", "–", "-", "/", "•", "·")
 
     private var tess: TessBaseAPI? = null
     private var currentLang: String? = null
@@ -274,13 +274,19 @@ object TesseractOcr {
                 val text = iter.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)?.trim()
                 val r = iter.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
                 val conf = iter.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD)
-                if (!text.isNullOrEmpty() && r != null && conf >= MIN_CONF &&
-                    (text.any { it.isLetterOrDigit() } || text in PUNCT_KEEP)) {
+                val alnum = !text.isNullOrEmpty() && text.any { it.isLetterOrDigit() }
+                val punctOnly = !text.isNullOrEmpty() && !alnum && text in PUNCT_KEEP
+                if (!text.isNullOrEmpty() && r != null && conf >= MIN_CONF && (alnum || punctOnly)) {
                     val box = RectF(r.left / sx, r.top / sy, r.right / sx, r.bottom / sy)
                     val big = box.width() * box.height() > maxArea
+                    // "—" kabi yupqa belgilar manba o'lchamida balandligi 2-3px
+                    // bo'ladi va MIN_WORD_HEIGHT=4 ularni o'chirardi. Harflar
+                    // uchun filtr qoladi, tinish belgilari uchun yumshatamiz.
+                    val minH = if (punctOnly) 1f else MIN_WORD_HEIGHT
+                    val minW = if (punctOnly) 1f else MIN_WORD_WIDTH
                     // Bitta harflar ham saqlanadi; yopishib qolgan bo'laklar
                     // HybridOcr.sanitizeTesseractWords'da filtrlanadi.
-                    if (box.height() >= MIN_WORD_HEIGHT && box.width() >= MIN_WORD_WIDTH &&
+                    if (box.height() >= minH && box.width() >= minW &&
                         (!big || conf >= 70f) && (conf >= 60f || isTextRegion(srcLum, srcW, srcH, box)))
                         words.add(RawWord(text, box, conf))
                 }

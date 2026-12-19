@@ -180,9 +180,11 @@ object HybridOcr {
         // Raqamni (masalan "0") hech qachon "shovqin" deb tashlamaymiz —
         // u haqiqiy ma'lumot, ikki so'z orasida tig'iz bo'lsa ham.
         if (w.text[0].isDigit()) return false
-        // Tinish belgilari (—, /, •) ham shovqin emas — qator o'rtasida
-        // bo'lsa ham saqlanadi.
-        if (w.text[0] in "—–-/•·") return false
+        // Tinish belgilari (—, /, •) faqat MATN qatorida saqlanadi. Yolg'iz
+        // gorizontal chiziq (UI divider) qatorida so'z bo'lmaydi — uni
+        // tashlaymiz, aks holda "—" matn oxiriga qo'shilib qoladi.
+        if (w.text[0] in "—–-/•·")
+            return all.none { o -> o !== w && o.line == w.line && o.text.any { it.isLetterOrDigit() } }
         val h = w.box.height().coerceAtLeast(1f)
         val touch = h * 0.1f
         var leftTouch = false; var rightTouch = false
@@ -243,23 +245,75 @@ object HybridOcr {
                 else {
                     val definite = text.any { isDefinitelyCyrillic(it) }
                     val m = bestOverlappingLatinWord(w.box, mlWords)
+                    val mText = m?.let { TextSanitizer.fixRussianOcr(it.text) }
                     // ML Kit natijasi o'zbekcha apostrofga ega bo'lsa ("Ko'rishguncha")
                     // yoki Tesseract so'zida aniq kirill yo'q bo'lsa — almashtiramiz.
                     // Aniq kirill so'zni (masalan ruscha "адрес") faqat ML Kit
                     // o'zbekcha apostrof bersa almashtiramiz — aks holda buziladi.
-                    val mlLooksUzbek = m != null && (m.text.contains('\'') || m.text.contains('\u2018') || m.text.contains('\u2019'))
+                    val mlLooksUzbek = mText != null && (mText.contains('\'') || mText.contains('\u2018') || mText.contains('\u2019'))
                     // "2агиг" kabi raqam bilan boshlanib, qolgani kirill bo'lgan
                     // so'z — Tesseract lotin so'zni buzib o'qiganining belgisi.
                     val digitCyrMix = text.length >= 3 && text[0].isDigit() &&
                         text.drop(1).all { isCyrillic(it) }
                     if ((!definite || digitCyrMix || (mlLooksUzbek && text.length >= 4)) &&
-                        m != null && m.text.count { isLatin(it) } >= 1)
-                        TextSelectView.W(m.text, w.box, w.line)
+                        mText != null && mText.count { isLatin(it) } >= 1)
+                        TextSelectView.W(mText, w.box, w.line)
                     else w
                 }
             }
         }
-        return sanitizeTesseractWords(Result(tess.text, replaced))
+        // Tesseract umuman o'qimagan so'z/belgilarni ML Kit'dan qo'shamiz
+        // (masalan "Uzr", "Xayrli", "2.", "—", "/"). Bu faqat Tesseract
+        // qutisi bilan qoplanmagan joylarga tegadi.
+        val merged = replaced + addMissingMlWords(tess.words, mlWords)
+        return sanitizeTesseractWords(Result(tess.text, merged))
+    }
+
+    /** Tesseract o'tkazib yuborgan, ML Kit topgan so'z/belgilarni qo'shadi. */
+    private fun addMissingMlWords(
+        tess: List<TextSelectView.W>, ml: List<TextSelectView.W>
+    ): List<TextSelectView.W> {
+        if (tess.isEmpty() || ml.isEmpty()) return emptyList()
+        val out = mutableListOf<TextSelectView.W>()
+        for (m in ml) {
+            val raw = m.text.trim()
+            if (raw.isEmpty()) continue
+            val isPunct = raw in TesseractOcr.PUNCT_KEEP
+            if (isPunct) {
+                if (raw.length != 1) continue
+            } else {
+                // ML Kit kirillni lotin axlat deb o'qishi mumkin — bunday
+                // so'zlarni qo'shmaymiz. Faqat yo'qolgan lotin/raqamli
+                // so'zlar (uzunligi >= 2) qo'shiladi.
+                if (raw.length < 2 || !raw.any { isLatin(it) || it.isDigit() }) continue
+                if (raw.any { isCyrillic(it) || it == 'ŭ' || it == 'ő' }) continue
+            }
+            val mb = m.box
+            val mArea = (mb.width() * mb.height()).coerceAtLeast(1f)
+            var overlaps = false
+            for (w in tess) {
+                val wb = w.box
+                val l = maxOf(mb.left, wb.left); val r = minOf(mb.right, wb.right)
+                val t = maxOf(mb.top, wb.top); val b = minOf(mb.bottom, wb.bottom)
+                if (l < r && t < b) {
+                    val inter = (r - l) * (b - t)
+                    val wArea = (wb.width() * wb.height()).coerceAtLeast(1f)
+                    if (inter / minOf(mArea, wArea) >= 0.15f) { overlaps = true; break }
+                }
+            }
+            if (overlaps) continue
+            var line = -1
+            var bestDy = Float.MAX_VALUE
+            for (w in tess) {
+                val dy = kotlin.math.abs(w.box.centerY() - mb.centerY())
+                val h = maxOf(w.box.height(), mb.height()).coerceAtLeast(1f)
+                if (dy <= h * 0.7f && dy < bestDy) { bestDy = dy; line = w.line }
+            }
+            if (line < 0) continue
+            val fixed = TextSanitizer.fixRussianOcr(raw)
+            out.add(TextSelectView.W(fixed, RectF(mb), line))
+        }
+        return out
     }
 
     /**
@@ -325,7 +379,32 @@ object HybridOcr {
             out.add(TextSelectView.W(w.text, w.box, line))
         }
 
-        // 4. Qatorlar orasiga \n, bir qator ichida so'zlar orasiga bo'sh joy.
+        // 4. Kontekstli tuzatishlar: Tesseract "Ha" (o'zbekcha) ni kirill "На",
+        //    "Не" (ruscha) ni lotin "He" deb o'qishi mumkin. Qo'shni so'z
+        //    tilini tekshirib qaytaramiz.
+        for (i in out.indices) {
+            val w = out[i]
+            if (w.text == "На") {
+                val prev = out.filterIndexed { j, o ->
+                    j != i && o.line == w.line && o.text.any { it.isLetter() } &&
+                        o.box.centerX() < w.box.centerX()
+                }.maxByOrNull { it.box.centerX() }
+                if (prev != null && prev.text.trim { !it.isLetter() }.lowercase() == "да")
+                    out[i] = TextSelectView.W("Ha", w.box, w.line)
+            } else if (w.text == "He") {
+                // "He понимаю" — lotin "He" dan keyin darhol kirill so'z.
+                // "He — Он" kabi qatorlarda orada tinish belgisi bo'ladi,
+                // shuning uchun eng yaqin o'ngdagi token (belgi ham) olinadi.
+                val next = out.filterIndexed { j, o ->
+                    j != i && o.line == w.line && o.box.centerX() > w.box.centerX()
+                }.minByOrNull { it.box.centerX() }
+                if (next != null && next.text.any { it.isLetter() } &&
+                    next.text.any { isCyrillic(it) } && next.text.none { isLatin(it) })
+                    out[i] = TextSelectView.W("Не", w.box, w.line)
+            }
+        }
+
+        // 5. Qatorlar orasiga \n, bir qator ichida so'zlar orasiga bo'sh joy.
         val sb = StringBuilder(); var last = -1
         for (w in out) {
             if (last != -1 && w.line != last) sb.append('\n')
@@ -396,8 +475,12 @@ object HybridOcr {
                 for (e in line.elements) {
                     val box = e.boundingBox ?: continue
                     val tx = e.text.trim()
-                    if (tx.isEmpty() || !tx.any { it.isLetterOrDigit() }) continue
-                    if (box.height() < 4 || box.width() < 2) continue
+                    val isPunct = tx in TesseractOcr.PUNCT_KEEP
+                    if (tx.isEmpty() || (!tx.any { it.isLetterOrDigit() } && !isPunct)) continue
+                    if (isPunct) {
+                        // "—", "•", "/" kabi belgilar balandligi 1-2px bo'ladi.
+                        if (box.height() < 1 || box.width() < 1) continue
+                    } else if (box.height() < 4 || box.width() < 2) continue
                     words.add(TextSelectView.W(tx, RectF(box), li))
                 }
                 li++

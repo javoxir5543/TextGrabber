@@ -86,8 +86,14 @@ object TextSanitizer {
             // Foydalanuvchi skrinshotlarida tasdiqlangan xatolar:
             // "Xayr" -> "Хауг", "вечер" -> "Кесп", "Iltimos" -> "IItimos",
             // "zarur" -> "2агиг".
+            "Хауг!" to "Xayrli",
+            "хауг!" to "Xayrli",
+            "Хау!" to "Xayrli",
+            "хау!" to "Xayrli",
             "Хауг" to "Xayr",
             "хауг" to "Xayr",
+            "Заюгп" to "Salom",
+            "заюгп" to "Salom",
             "Кесп" to "вечер",
             "кесп" to "вечер",
             "IItimos" to "Iltimos",
@@ -98,6 +104,9 @@ object TextSanitizer {
         for ((wrong, right) in exactFixes) {
             t = t.replace(wrong, right)
         }
+        // "Yo'q" Tesseract/ML Kit tomonidan "Yog"/"Yoq" deb o'qilishi mumkin.
+        // So'z chegarasi bilan almashtiramiz ("yogurt" kabi so'zlar buzilmasin).
+        t = Regex("""\b(?:Yog|Yoq)\b""", RegexOption.IGNORE_CASE).replace(t) { "Yo'q" }
         return t
     }
 
