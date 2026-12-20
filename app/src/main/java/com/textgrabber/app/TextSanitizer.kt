@@ -212,6 +212,127 @@ object TextSanitizer {
 
 
     /**
+     * Brend nomlarini ovoz tushunadigan fonetik ko'rinishga keltiradi.
+     * "Xiaomi" -> "Syaomi", "Chevrolet" -> "Shevrole", "NFC" -> "En-Ef-Si".
+     * Rus ovozi uchun kirillcha variant ishlatiladi.
+     */
+    fun normalizeBrands(input: String, lang: String): String {
+        if (input.isEmpty() || lang == "en") return input
+        val map = if (lang == "ru") brandRu else brandUz
+        val lookup = if (lang == "ru") brandRuLower else brandUzLower
+        if (map.isEmpty()) return input
+        val pattern = map.keys.sortedByDescending { it.length }
+            .joinToString("|") { Regex.escape(it) }
+        val regex = Regex("(?<![\\p{L}\\p{N}])($pattern)(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+        return regex.replace(input) { m ->
+            lookup[m.value.lowercase()] ?: m.value
+        }
+    }
+
+    private data class Brand(val aliases: List<String>, val uz: String, val ru: String)
+
+    private val brands = listOf(
+        // Telefon va texnika
+        Brand(listOf("Xiaomi", "Сяоми"), "Syaomi", "Сяоми"),
+        Brand(listOf("Samsung", "Самсунг"), "Samsung", "Самсунг"),
+        Brand(listOf("Honor", "Хонор", "Xonor"), "Honor", "Хонор"),
+        Brand(listOf("Huawei", "Хуавей", "Xuavey", "Huavey"), "Huavey", "Хуавей"),
+        Brand(listOf("Apple", "Эппл", "Eppl"), "Epl", "Эппл"),
+        Brand(listOf("iPhone", "Айфон", "Ayfon"), "Ayfon", "Айфон"),
+        Brand(listOf("iPad", "Айпад", "Aypad"), "AyPad", "Айпад"),
+        Brand(listOf("Google", "Гугл", "Gugl"), "Gugl", "Гугл"),
+        Brand(listOf("Microsoft", "Майкрософт", "Maykrosoft"), "Maykrosoft", "Майкрософт"),
+        Brand(listOf("Facebook", "Фейсбук", "Feysbuk"), "Feysbuk", "Фейсбук"),
+        Brand(listOf("Instagram", "Инстаграм"), "Instagram", "Инстаграм"),
+        Brand(listOf("WhatsApp", "Вотсап", "Votsap"), "Votsap", "Вотсап"),
+        Brand(listOf("Telegram", "Телеграм"), "Telegram", "Телеграм"),
+        Brand(listOf("YouTube", "Ютуб", "Yutub"), "Yutub", "Ютуб"),
+        Brand(listOf("TikTok", "ТикТок", "Tik Tok"), "Tik Tok", "Тик Ток"),
+        Brand(listOf("Realme", "Реалми", "Realmi"), "Realmi", "Реалми"),
+        Brand(listOf("OnePlus", "Ван Плас", "Van Plus"), "Van Plus", "Ван Плас"),
+        Brand(listOf("Oppo", "Оппо"), "Oppo", "Оппо"),
+        Brand(listOf("Vivo", "Виво"), "Vivo", "Виво"),
+        Brand(listOf("Nokia", "Нокиа"), "Nokia", "Нокиа"),
+        Brand(listOf("Motorola", "Моторола"), "Motorola", "Моторола"),
+        Brand(listOf("Asus", "Асус"), "Asus", "Асус"),
+        Brand(listOf("Acer", "Асер"), "Aser", "Асер"),
+        Brand(listOf("Lenovo", "Леново"), "Lenovo", "Леново"),
+        Brand(listOf("Dell", "Делл"), "Dell", "Делл"),
+        Brand(listOf("HP", "Эйч-Пи", "Eych-Pi"), "Eych-Pi", "Эйч-Пи"),
+        Brand(listOf("Intel", "Интел"), "Intel", "Интел"),
+        Brand(listOf("AMD", "Эй-Эм-Ди", "Ey-Em-Di"), "Ey-Em-Di", "Эй-Эм-Ди"),
+        Brand(listOf("Nvidia", "Энвидиа", "Envidia"), "Envidia", "Энвидиа"),
+        Brand(listOf("LG", "Эл-Джи", "El-Ji"), "El-Ji", "Эл-Джи"),
+        Brand(listOf("Sony", "Сони"), "Soni", "Сони"),
+        Brand(listOf("Redmi", "Редми"), "Redmi", "Редми"),
+        Brand(listOf("Canon", "Кэнон", "Kenon"), "Kanon", "Кэнон"),
+        Brand(listOf("PlayStation", "Плейстейшн", "Pleysteyshn"), "PleySteyshn", "Плейстейшн"),
+        Brand(listOf("Xbox", "Эксбокс", "Eksboks"), "Eksboks", "Эксбокс"),
+        Brand(listOf("Windows", "Виндовс", "Vindovs"), "Vindovs", "Виндовс"),
+        Brand(listOf("Android", "Андроид"), "Android", "Андроид"),
+        // Qisqartmalar
+        Brand(listOf("NFC", "Эн-Эф-Си", "En-Ef-Si"), "En-Ef-Si", "Эн-Эф-Си"),
+        Brand(listOf("USB", "У-Эс-Би", "U-Es-Bi"), "U-Es-Bi", "У-Эс-Би"),
+        Brand(listOf("SMS", "Эс-Эм-Эс", "Es-Em-Es"), "Es-Em-Es", "Эс-Эм-Эс"),
+        Brand(listOf("GPS", "Джи-Пи-Эс", "Ji-Pi-Es"), "Ji-Pi-Es", "Джи-Пи-Эс"),
+        Brand(listOf("LTE", "Эл-Ти-И", "El-Ti-I"), "El-Ti-I", "Эл-Ти-И"),
+        Brand(listOf("Wi-Fi", "Вай-Фай", "Vay-Fay", "WiFi"), "Vay-Fay", "Вай-Фай"),
+        Brand(listOf("Bluetooth", "Блютуз", "Blutuz", "Blyutuz"), "Blutuz", "Блютуз"),
+        Brand(listOf("iOS", "Ай-Оу-Эс", "Ay-Ou-Es"), "Ay-Ou-Es", "Ай-Оу-Эс"),
+        // Avtomobil brendlari
+        Brand(listOf("Honda", "Хонда", "Xonda"), "Honda", "Хонда"),
+        Brand(listOf("Chevrolet", "Шевроле", "Shevrole", "Shevrolet"), "Shevrole", "Шевроле"),
+        Brand(listOf("BMW", "БМВ", "BMV", "Be-Em-Ve"), "Be-Em-Ve", "Бэ-Эм-Вэ"),
+        Brand(listOf("Mercedes-Benz", "Мерседес-Бенц", "Mersedes-Bens"), "Mersedes-Bens", "Мерседес-Бенц"),
+        Brand(listOf("Mercedes", "Мерседес", "Mersedes"), "Mersedes", "Мерседес"),
+        Brand(listOf("Toyota", "Тойота"), "Toyota", "Тойота"),
+        Brand(listOf("Nissan", "Ниссан"), "Nissan", "Ниссан"),
+        Brand(listOf("Hyundai", "Хендай", "Xenday", "Hyunday"), "Hyunday", "Хендай"),
+        Brand(listOf("Kia", "Киа"), "Kia", "Киа"),
+        Brand(listOf("Volkswagen", "Фольксваген", "Folksvagen"), "Folksvagen", "Фольксваген"),
+        Brand(listOf("Audi", "Ауди"), "Audi", "Ауди"),
+        Brand(listOf("Porsche", "Порше", "Porshe"), "Porshe", "Порше"),
+        Brand(listOf("Lexus", "Лексус"), "Lexus", "Лексус"),
+        Brand(listOf("Mazda", "Мазда"), "Mazda", "Мазда"),
+        Brand(listOf("Mitsubishi", "Митсубиси", "Mitsubisi"), "Mitsubisi", "Митсубиси"),
+        Brand(listOf("Subaru", "Субару"), "Subaru", "Субару"),
+        Brand(listOf("Volvo", "Вольво"), "Volvo", "Вольво"),
+        Brand(listOf("Land Rover", "Ленд Ровер", "Lend Rover"), "Lend Rover", "Ленд Ровер"),
+        Brand(listOf("Range Rover", "Рейндж Ровер", "Reynj Rover"), "Reynj Rover", "Рейндж Ровер"),
+        Brand(listOf("Jeep", "Джип", "Jip"), "Jip", "Джип"),
+        Brand(listOf("Ford", "Форд"), "Ford", "Форд"),
+        Brand(listOf("Tesla", "Тесла"), "Tesla", "Тесла"),
+        Brand(listOf("Renault", "Рено", "Reno"), "Reno", "Рено"),
+        Brand(listOf("Peugeot", "Пежо", "Pejo"), "Pejo", "Пежо"),
+        Brand(listOf("Skoda", "Шкода", "Shkoda"), "Shkoda", "Шкода"),
+        Brand(listOf("Opel", "Опель"), "Opel", "Опель"),
+        // Boshqa mashhur brendlar
+        Brand(listOf("Coca-Cola", "Кока-Кола", "Koka-Kola"), "Koka-Kola", "Кока-Кола"),
+        Brand(listOf("Pepsi", "Пепси"), "Pepsi", "Пепси"),
+        Brand(listOf("McDonald's", "McDonald’s", "Макдоналдс", "MakDonalds"), "MakDonalds", "Макдоналдс"),
+        Brand(listOf("Nike", "Найк", "Nayk"), "Nayk", "Найк"),
+        Brand(listOf("Adidas", "Адидас"), "Adidas", "Адидас"),
+        Brand(listOf("Puma", "Пума"), "Puma", "Пума"),
+        Brand(listOf("Starbucks", "Старбакс", "Starbaks"), "Starbaks", "Старбакс"),
+        Brand(listOf("Boeing", "Боинг", "Boing"), "Boing", "Боинг"),
+        Brand(listOf("Rolex", "Ролекс", "Roleks"), "Roleks", "Ролекс"),
+        Brand(listOf("Gucci", "Гуччи", "Guchchi"), "Guchi", "Гуччи"),
+        Brand(listOf("Zara", "Зара"), "Zara", "Зара"),
+        Brand(listOf("IKEA", "Икеа", "Ikeya"), "Ikeya", "Икеа")
+    )
+
+    private fun buildBrandMap(ru: Boolean): Map<String, String> = brands.flatMap { b ->
+        val target = if (ru) b.ru else b.uz
+        b.aliases.map { it to target }
+    }.toMap()
+
+    private val brandUz = buildBrandMap(false)
+    private val brandRu = buildBrandMap(true)
+    private val brandUzLower = brandUz.mapKeys { it.key.lowercase() }
+    private val brandRuLower = brandRu.mapKeys { it.key.lowercase() }
+
+
+    /**
      * "1-variant" -> "birinchi variant", "2-sinf" -> "ikkinchi sinf"
      * lang: "uz" yoki "ru"
      */

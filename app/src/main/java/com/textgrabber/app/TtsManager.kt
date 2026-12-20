@@ -93,6 +93,19 @@ class TtsManager(private val context: Context) {
         }
     }
 
+    private fun prepareBlock(block: String, locale: String): String = when (locale) {
+        "uz-UZ" -> TextSanitizer.convertDigits(
+            TextSanitizer.convertOrdinals(
+                TextSanitizer.normalizeBrands(TextSanitizer.cyrillicToLatinUz(block), "uz"), "uz"
+            ), "uz"
+        )
+        "ru-RU" -> TextSanitizer.convertDigits(
+            TextSanitizer.convertOrdinals(TextSanitizer.normalizeBrands(block, "ru"), "ru"), "ru"
+        )
+        "en-US" -> TextSanitizer.convertDigits(TextSanitizer.convertOrdinals(block, "en"), "en")
+        else -> block
+    }
+
     private fun speakNextBlock(textList: List<String>, index: Int, voice: String, rate: Int, locale: String, gen: Int) {
         if (gen != ttsManagerGeneration) return
         if (index >= textList.size) {
@@ -102,12 +115,7 @@ class TtsManager(private val context: Context) {
         }
 
         var block = textList[index]
-        block = when (locale) {
-            "uz-UZ" -> TextSanitizer.convertDigits(TextSanitizer.convertOrdinals(TextSanitizer.cyrillicToLatinUz(block), "uz"), "uz")
-            "ru-RU" -> TextSanitizer.convertDigits(TextSanitizer.convertOrdinals(block, "ru"), "ru")
-            "en-US" -> TextSanitizer.convertDigits(TextSanitizer.convertOrdinals(block, "en"), "en")
-            else -> block
-        }
+        block = prepareBlock(block, locale)
 
         edgeClient?.speak(block, voice, rate, object : EdgeTtsClient.Callback {
             override fun onStart() {
@@ -144,12 +152,7 @@ class TtsManager(private val context: Context) {
             else -> "uz-UZ"
         }
 
-        block = when (locale) {
-            "uz-UZ" -> TextSanitizer.convertDigits(TextSanitizer.convertOrdinals(TextSanitizer.cyrillicToLatinUz(block), "uz"), "uz")
-            "ru-RU" -> TextSanitizer.convertDigits(TextSanitizer.convertOrdinals(block, "ru"), "ru")
-            "en-US" -> TextSanitizer.convertDigits(TextSanitizer.convertOrdinals(block, "en"), "en")
-            else -> block
-        }
+        block = prepareBlock(block, locale)
 
         Log.i("TtsManager", "AUTO chunk ${index + 1}/${textList.size} lang=$detectedLang voice=$voice")
 
